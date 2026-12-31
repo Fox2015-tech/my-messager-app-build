@@ -1,426 +1,331 @@
-(function () {
-  "use strict";
+// PASTE YOUR OWN FIREBASE CONFIG HERE
+const firebaseConfig = {
+  apiKey: "YOUR_API_KEY",
+  authDomain: "YOUR_PROJECT.firebaseapp.com",
+  projectId: "YOUR_PROJECT_ID",
+  storageBucket: "YOUR_PROJECT.appspot.com",
+  messagingSenderId: "YOUR_SENDER_ID",
+  appId: "YOUR_APP_ID"
+};
 
-  // Pre-filled with values from android/app/google-services.json.
-  // Paste your Firebase Web App apiKey and appId from:
-  // Firebase Console -> Project Settings -> Your apps -> Web app
-  const FIREBASE_CONFIG = {
-    apiKey: "YOUR_API_KEY",
-    authDomain: "my-messager-app-wowow.firebaseapp.com",
-    projectId: "my-messager-app-wowow",
-    storageBucket: "my-messager-app-wowow.firebasestorage.app",
-    messagingSenderId: "955778404447",
-    appId: "YOUR_FIREBASE_WEB_APP_ID",
-  };
+firebase.initializeApp(firebaseConfig);
+const db = firebase.firestore();
 
-  const STORAGE_KEY = "duet_profile";
+let myUsername = localStorage.getItem('duet_me') || '';
+let myDisplayName = localStorage.getItem('duet_display') || myUsername;
+let myAvatar = localStorage.getItem('duet_avatar') || 'assets/icon.jpg';
+let currentTheme = localStorage.getItem('duet_theme') || 'liquid';
 
-  let db = null;
-  let profile = null;
-  let messagesUnsub = null;
-  let membersUnsub = null;
-  let initialMessagesLoaded = false;
-  const renderedMessageIds = new Set();
+let chatId = '';
+let activeChat = null;
+let unsubscribeMessages = null;
+let firstLoad = true;
+let createMode = 'group';
 
-  function getEl(id) {
-    return document.getElementById(id);
-  }
+const splashScreen = document.getElementById('splash-screen');
+const loginScreen = document.getElementById('login-screen');
+const appShell = document.getElementById('app-shell');
+const chatMessages = document.getElementById('chat-messages');
+const msgInput = document.getElementById('msg-input');
+const chatListEl = document.getElementById('chat-list');
 
-  function isFirebaseConfigured() {
-    const apiKey = FIREBASE_CONFIG.apiKey || "";
-    const appId = FIREBASE_CONFIG.appId || "";
-    return (
-      apiKey.trim().length > 0 &&
-      !apiKey.startsWith("YOUR_") &&
-      appId.trim().length > 0 &&
-      !appId.startsWith("YOUR_")
-    );
-  }
-
-  function normalizeRoomId(raw) {
-    return String(raw || "")
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 48);
-  }
-
-  function loadProfile() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (!parsed || !parsed.userId || !parsed.userName || !parsed.roomCode) {
-        return null;
-      }
-      return parsed;
-    } catch (_err) {
-      return null;
-    }
-  }
-
-  function saveProfile(nextProfile) {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(nextProfile));
-  }
-
-  function generateUserId() {
-    return `u_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
-  }
-
-  function formatTime(msg) {
-    let date = null;
-    if (msg.createdAt && typeof msg.createdAt.toDate === "function") {
-      date = msg.createdAt.toDate();
-    } else if (msg.clientTimestamp) {
-      date = new Date(msg.clientTimestamp);
-    }
-    if (!date || Number.isNaN(date.getTime())) return "";
-    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  }
-
-  function ensureFirebase() {
-    if (db) return db;
-    if (!isFirebaseConfigured()) return null;
-    if (typeof firebase === "undefined") {
-      console.warn("[Duet] Firebase SDK not loaded.");
-      return null;
-    }
-    if (!firebase.apps.length) {
-      firebase.initializeApp(FIREBASE_CONFIG);
-    }
-    db = firebase.firestore();
-    return db;
-  }
-
-  function clearMessagesUI() {
-    const container = getEl("messages-container");
-    const emptyState = getEl("empty-state");
-    renderedMessageIds.clear();
-    if (!container) return;
-
-    Array.from(container.querySelectorAll(".message-row")).forEach((el) => el.remove());
-    if (emptyState) emptyState.classList.remove("hidden");
-  }
-
-  function appendMessage(id, msg) {
-    if (renderedMessageIds.has(id)) return;
-    renderedMessageIds.add(id);
-
-    const container = getEl("messages-container");
-    const emptyState = getEl("empty-state");
-    if (!container) return;
-
-    if (emptyState) emptyState.classList.add("hidden");
-
-    const isMe = profile && msg.senderId === profile.userId;
-    const row = document.createElement("div");
-    row.className = `message-row ${isMe ? "me" : "them"}`;
-
-    const bubble = document.createElement("div");
-    bubble.className = "message-bubble";
-    bubble.textContent = String(msg.text || "");
-
-    const meta = document.createElement("div");
-    meta.className = "message-meta";
-    const timeStr = formatTime(msg);
-    const label = isMe ? "You" : msg.senderName || profile?.partnerName || "Partner";
-    meta.textContent = timeStr ? `${label} · ${timeStr}` : label;
-
-    row.appendChild(bubble);
-    row.appendChild(meta);
-    container.appendChild(row);
-    container.scrollTop = container.scrollHeight;
-  }
-
-  function updateHeader(partnerDisplayName, statusText) {
-    const titleEl = getEl("chat-title");
-    const statusEl = getEl("chat-status");
-    if (titleEl) {
-      titleEl.textContent = partnerDisplayName || profile?.partnerName || "Duet";
-    }
-    if (statusEl && statusText) {
-      statusEl.textContent = statusText;
-    }
-  }
-
-  function teardownRoomListeners() {
-    if (messagesUnsub) {
-      messagesUnsub();
-      messagesUnsub = null;
-    }
-    if (membersUnsub) {
-      membersUnsub();
-      membersUnsub = null;
-    }
-    initialMessagesLoaded = false;
-    if (window.DuetWebRTC) {
-      window.DuetWebRTC.destroy();
-    }
-    if (window.DuetNotifications) {
-      window.DuetNotifications.cleanupPushListeners();
-    }
-  }
-
-  async function enterRoom(nextProfile) {
-    teardownRoomListeners();
-    profile = nextProfile;
-    saveProfile(profile);
-
-    getEl("splash-screen").classList.add("hidden");
-    getEl("chat-screen").classList.remove("hidden");
-    clearMessagesUI();
-
-    const roomId = normalizeRoomId(profile.roomCode);
-    const warning = getEl("config-warning");
-    const firestore = ensureFirebase();
-
-    if (!firestore) {
-      if (warning) warning.classList.remove("hidden");
-      updateHeader(profile.partnerName || "Duet", `Room: ${roomId} (offline setup mode)`);
-      return;
-    }
-
-    if (warning) warning.classList.add("hidden");
-    updateHeader(profile.partnerName || "Duet", `Room: ${roomId}`);
-
-    // Register self in room members
-    const membersRef = firestore.collection("rooms").doc(roomId).collection("members");
-    membersRef
-      .doc(profile.userId)
-      .set(
-        {
-          userName: profile.userName,
-          lastSeen: firebase.firestore.FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      )
-      .catch((err) => console.warn("[Duet] Member update failed:", err));
-
-    // Watch partner presence/name
-    membersUnsub = membersRef.onSnapshot(
-      (snapshot) => {
-        let partnerFound = null;
-        snapshot.forEach((doc) => {
-          if (doc.id !== profile.userId) {
-            partnerFound = doc.data();
-          }
-        });
-        if (partnerFound && partnerFound.userName) {
-          updateHeader(partnerFound.userName, `Room: ${roomId} · connected`);
-        } else {
-          updateHeader(profile.partnerName || "Duet", `Room: ${roomId} · waiting for partner`);
-        }
-      },
-      (err) => console.warn("[Duet] Members listener error:", err)
-    );
-
-    // Subscribe to messages
-    const messagesRef = firestore
-      .collection("rooms")
-      .doc(roomId)
-      .collection("messages")
-      .orderBy("createdAt", "asc");
-
-    initialMessagesLoaded = false;
-    messagesUnsub = messagesRef.onSnapshot(
-      (snapshot) => {
-        snapshot.docChanges().forEach((change) => {
-          if (change.type === "added") {
-            const data = change.doc.data() || {};
-            appendMessage(change.doc.id, data);
-
-            if (
-              initialMessagesLoaded &&
-              data.senderId &&
-              data.senderId !== profile.userId &&
-              window.DuetNotifications
-            ) {
-              window.DuetNotifications.showBanner(
-                data.senderName || profile.partnerName || "Partner",
-                data.text || "New message"
-              );
-            }
-          }
-        });
-        initialMessagesLoaded = true;
-      },
-      (err) => {
-        console.warn("[Duet] Messages listener error:", err);
-        updateHeader(profile.partnerName || "Duet", "Firestore error — check rules");
-      }
-    );
-
-    // Initialize WebRTC signaling
-    if (window.DuetWebRTC) {
-      window.DuetWebRTC.init({
-        db: firestore,
-        roomId,
-        userId: profile.userId,
-        userName: profile.userName,
-      });
-    }
-
-    // Initialize native Android push notifications (gracefully skipped in browsers)
-    if (window.DuetNotifications) {
-      window.DuetNotifications.initPushNotifications({
-        db: firestore,
-        roomId,
-        userId: profile.userId,
-        userName: profile.userName,
-      });
-    }
-  }
-
-  async function sendMessage(text) {
-    const trimmed = String(text || "").trim();
-    if (!trimmed || !profile) return;
-
-    const roomId = normalizeRoomId(profile.roomCode);
-    const firestore = ensureFirebase();
-
-    if (!firestore) {
-      appendMessage(`local_${Date.now()}`, {
-        senderId: profile.userId,
-        senderName: profile.userName,
-        text: trimmed,
-        clientTimestamp: Date.now(),
-      });
-      return;
-    }
-
-    try {
-      await firestore.collection("rooms").doc(roomId).collection("messages").add({
-        senderId: profile.userId,
-        senderName: profile.userName,
-        text: trimmed,
-        clientTimestamp: Date.now(),
-        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
-      });
-    } catch (err) {
-      console.warn("[Duet] Failed to send message:", err);
-      if (window.DuetNotifications) {
-        window.DuetNotifications.showBanner("Send Failed", err.message || "Check Firestore rules");
-      }
-    }
-  }
-
-  function showSplashForEditing() {
-    teardownRoomListeners();
-    if (profile) {
-      getEl("input-username").value = profile.userName || "";
-      getEl("input-partner").value = profile.partnerName || "";
-      getEl("input-room").value = profile.roomCode || "";
-    }
-    getEl("chat-screen").classList.add("hidden");
-    getEl("splash-screen").classList.remove("hidden");
-  }
-
-  function bindUI() {
-    const joinForm = getEl("join-form");
-    const joinError = getEl("join-error");
-
-    joinForm.addEventListener("submit", (event) => {
-      event.preventDefault();
-      joinError.classList.add("hidden");
-
-      const userName = getEl("input-username").value.trim();
-      const partnerName = getEl("input-partner").value.trim();
-      const roomCode = getEl("input-room").value.trim();
-      const roomId = normalizeRoomId(roomCode);
-
-      if (!userName) {
-        joinError.textContent = "Please enter your name.";
-        joinError.classList.remove("hidden");
-        return;
-      }
-      if (!roomId) {
-        joinError.textContent = "Please enter a valid room code (letters or numbers).";
-        joinError.classList.remove("hidden");
-        return;
-      }
-
-      const existing = loadProfile();
-      enterRoom({
-        userId: existing ? existing.userId : generateUserId(),
-        userName,
-        partnerName,
-        roomCode: roomId,
-      });
-    });
-
-    const msgForm = getEl("message-form");
-    const msgInput = getEl("message-input");
-    msgForm.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const text = msgInput.value;
-      if (!text.trim()) return;
-      msgInput.value = "";
-      await sendMessage(text);
-    });
-
-    getEl("btn-test-banner").addEventListener("click", () => {
-      if (window.DuetNotifications) {
-        const sender = (profile && profile.partnerName) || "Partner";
-        window.DuetNotifications.showBanner(
-          sender,
-          "Xbox-style banner test — looking sharp on mobile!"
-        );
-      }
-    });
-
-    getEl("btn-voice-call").addEventListener("click", async () => {
-      try {
-        await window.DuetWebRTC.startCall("audio");
-      } catch (err) {
-        window.DuetNotifications.showBanner("Voice Call", err.message || "Unable to start call");
-      }
-    });
-
-    getEl("btn-video-call").addEventListener("click", async () => {
-      try {
-        await window.DuetWebRTC.startCall("video");
-      } catch (err) {
-        window.DuetNotifications.showBanner("Video Call", err.message || "Unable to start call");
-      }
-    });
-
-    getEl("btn-settings").addEventListener("click", showSplashForEditing);
-
-    getEl("btn-accept-call").addEventListener("click", async () => {
-      try {
-        await window.DuetWebRTC.acceptIncomingCall();
-      } catch (err) {
-        window.DuetNotifications.showBanner("Call Error", err.message || "Unable to answer call");
-      }
-    });
-
-    getEl("btn-decline-call").addEventListener("click", () => {
-      window.DuetWebRTC.declineIncomingCall();
-    });
-
-    getEl("btn-toggle-mic").addEventListener("click", () => {
-      window.DuetWebRTC.toggleMute();
-    });
-
-    getEl("btn-toggle-cam").addEventListener("click", () => {
-      window.DuetWebRTC.toggleCamera();
-    });
-
-    getEl("btn-flip-cam").addEventListener("click", () => {
-      window.DuetWebRTC.flipCamera();
-    });
-
-    getEl("btn-end-call").addEventListener("click", () => {
-      window.DuetWebRTC.endCall(true);
-    });
-  }
-
-  document.addEventListener("DOMContentLoaded", () => {
-    bindUI();
-    const saved = loadProfile();
-    if (saved) {
-      enterRoom(saved);
-    }
+// Apply saved theme immediately
+function applyTheme(theme) {
+  currentTheme = theme;
+  document.documentElement.setAttribute('data-theme', theme);
+  localStorage.setItem('duet_theme', theme);
+  document.querySelectorAll('.theme-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.themePick === theme);
   });
-})();
+}
+applyTheme(currentTheme);
+
+function syncProfileUI() {
+  document.getElementById('my-display-name').textContent = myDisplayName || myUsername;
+  document.getElementById('my-avatar').src = myAvatar || 'assets/icon.jpg';
+  document.getElementById('settings-avatar-preview').src = myAvatar || 'assets/icon.jpg';
+  document.getElementById('settings-username-input').value = myDisplayName || myUsername;
+}
+
+window.addEventListener('load', () => {
+  setTimeout(() => {
+    splashScreen.classList.add('fade-out');
+    setTimeout(() => splashScreen.remove(), 450);
+  }, 1200);
+
+  if (myUsername) {
+    enterApp();
+  } else {
+    loginScreen.classList.remove('hidden');
+  }
+});
+
+document.getElementById('btn-enter-chat').addEventListener('click', async () => {
+  const me = document.getElementById('username-input').value.trim().toLowerCase();
+  const friend = document.getElementById('friend-input').value.trim().toLowerCase();
+  if (!me) return;
+
+  myUsername = me;
+  myDisplayName = me;
+  localStorage.setItem('duet_me', me);
+  localStorage.setItem('duet_display', me);
+
+  await saveProfileToFirebase();
+  if (friend) await createOrOpenDM(friend);
+  enterApp();
+});
+
+function enterApp() {
+  syncProfileUI();
+  loginScreen.classList.add('hidden');
+  appShell.classList.remove('hidden');
+
+  if (window.currentFcmToken) saveTokenToFirebase(window.currentFcmToken);
+  listenForChats();
+}
+
+async function saveProfileToFirebase() {
+  if (!myUsername) return;
+  await db.collection('users').doc(myUsername).set({
+    username: myUsername,
+    displayName: myDisplayName || myUsername,
+    avatar: myAvatar || 'assets/icon.jpg',
+    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+  }, { merge: true }).catch(() => {});
+}
+
+function saveTokenToFirebase(token) {
+  if (!myUsername || !token) return;
+  db.collection('users').doc(myUsername).set({
+    username: myUsername,
+    fcmToken: token,
+    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+  }, { merge: true }).catch(() => {});
+}
+
+// Listen to all DMs and Group Chats where I'm a member
+function listenForChats() {
+  db.collection('chats')
+    .where('members', 'array-contains', myUsername)
+    .onSnapshot((snap) => {
+      const chats = [];
+      snap.forEach((doc) => chats.push({ id: doc.id, ...doc.data() }));
+      renderChatList(chats);
+
+      if (!chatId && chats.length > 0) {
+        openChat(chats[0]);
+      }
+    });
+}
+
+function renderChatList(chats) {
+  chatListEl.innerHTML = '';
+  chats.forEach((c) => {
+    const item = document.createElement('div');
+    item.className = `chat-item ${c.id === chatId ? 'active' : ''}`;
+    const other = c.type === 'dm' ? (c.members.find((m) => m !== myUsername) || 'DM') : null;
+    const title = c.type === 'group' ? c.name : other;
+    const sub = c.type === 'group' ? `${c.members.length} members` : 'Direct message';
+
+    item.innerHTML = `
+      <img src="assets/icon.jpg" class="avatar-sm" alt="">
+      <div class="chat-item-meta">
+        <strong></strong>
+        <span>${sub}</span>
+      </div>
+    `;
+    item.querySelector('strong').textContent = title;
+    item.addEventListener('click', () => openChat(c));
+    chatListEl.appendChild(item);
+  });
+}
+
+function openChat(chat) {
+  activeChat = chat;
+  chatId = chat.id;
+  firstLoad = true;
+
+  const title = chat.type === 'group'
+    ? chat.name
+    : (chat.members.find((m) => m !== myUsername) || 'DM');
+
+  document.getElementById('chat-title').textContent = title;
+  document.getElementById('chat-subtitle').textContent =
+    chat.type === 'group' ? chat.members.join(', ') : 'Online';
+
+  appShell.classList.add('chat-open');
+  chatMessages.innerHTML = '';
+
+  if (unsubscribeMessages) unsubscribeMessages();
+  unsubscribeMessages = db.collection('chats')
+    .doc(chatId)
+    .collection('messages')
+    .orderBy('createdAt', 'asc')
+    .limitToLast(100)
+    .onSnapshot((snapshot) => {
+      snapshot.docChanges().forEach((change) => {
+        if (change.type === 'added') {
+          const msg = change.doc.data();
+          appendMessage(msg);
+          if (!firstLoad && msg.sender !== myUsername) {
+            showXboxToast(msg.senderName || msg.sender, msg.text);
+          }
+        }
+      });
+      firstLoad = false;
+      chatMessages.scrollTop = chatMessages.scrollHeight;
+    });
+
+  if (typeof listenForIncomingCalls === 'function') {
+    listenForIncomingCalls();
+  }
+}
+
+document.getElementById('btn-back-list').addEventListener('click', () => {
+  appShell.classList.remove('chat-open');
+});
+
+function appendMessage(msg) {
+  const div = document.createElement('div');
+  const isMe = msg.sender === myUsername;
+  div.className = `message ${isMe ? 'sent' : 'received'}`;
+
+  if (!isMe) {
+    const s = document.createElement('span');
+    s.className = 'msg-sender';
+    s.textContent = msg.senderName || msg.sender;
+    div.appendChild(s);
+  }
+
+  const textNode = document.createElement('span');
+  textNode.textContent = msg.text;
+  div.appendChild(textNode);
+
+  const time = document.createElement('span');
+  time.className = 'msg-time';
+  const date = msg.createdAt?.toDate ? msg.createdAt.toDate() : new Date();
+  time.textContent = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  div.appendChild(time);
+
+  chatMessages.appendChild(div);
+}
+
+async function sendMessage() {
+  const text = msgInput.value.trim();
+  if (!text || !chatId) return;
+  msgInput.value = '';
+
+  await db.collection('chats').doc(chatId).collection('messages').add({
+    sender: myUsername,
+    senderName: myDisplayName || myUsername,
+    text,
+    createdAt: firebase.firestore.FieldValue.serverTimestamp()
+  });
+}
+
+document.getElementById('btn-send').addEventListener('click', sendMessage);
+msgInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') sendMessage();
+});
+
+// Create DM / Group Modal
+async function createOrOpenDM(friend) {
+  const id = [myUsername, friend].sort().join('__');
+  const docRef = db.collection('chats').doc(id);
+  const data = {
+    type: 'dm',
+    members: [myUsername, friend].sort(),
+    name: friend,
+    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+  };
+  await docRef.set(data, { merge: true });
+  return { id, ...data };
+}
+
+function openCreateModal(mode) {
+  createMode = mode;
+  const isGroup = mode === 'group';
+  document.getElementById('create-modal-title').textContent = isGroup ? 'New Group Chat' : 'New Direct Message';
+  document.getElementById('group-name-wrap').classList.toggle('hidden', !isGroup);
+  document.getElementById('members-label').textContent = isGroup
+    ? 'Member Usernames (comma separated)'
+    : "Friend's Username";
+  document.getElementById('group-name-input').value = '';
+  document.getElementById('group-members-input').value = '';
+  document.getElementById('create-chat-modal').classList.remove('hidden');
+}
+
+document.getElementById('btn-new-dm').addEventListener('click', () => openCreateModal('dm'));
+document.getElementById('btn-new-group').addEventListener('click', () => openCreateModal('group'));
+
+document.getElementById('btn-confirm-create-chat').addEventListener('click', async () => {
+  const raw = document.getElementById('group-members-input').value;
+  const others = raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (!others.length) return;
+
+  if (createMode === 'dm') {
+    const chat = await createOrOpenDM(others[0]);
+    openChat(chat);
+  } else {
+    const name = document.getElementById('group-name-input').value.trim() || 'Untitled Group';
+    const members = Array.from(new Set([myUsername, ...others]));
+    const ref = await db.collection('chats').add({
+      type: 'group',
+      name,
+      members,
+      createdBy: myUsername,
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    openChat({ id: ref.id, type: 'group', name, members });
+  }
+  document.getElementById('create-chat-modal').classList.add('hidden');
+});
+
+// Settings Modal (Theme, Display Name, Profile Icon)
+function openSettings() {
+  syncProfileUI();
+  document.getElementById('settings-modal').classList.remove('hidden');
+}
+document.getElementById('btn-open-settings').addEventListener('click', openSettings);
+document.getElementById('btn-settings-icon').addEventListener('click', openSettings);
+
+document.querySelectorAll('[data-close]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.getElementById(btn.dataset.close).classList.add('hidden');
+  });
+});
+
+document.querySelectorAll('.theme-btn').forEach((btn) => {
+  btn.addEventListener('click', () => applyTheme(btn.dataset.themePick));
+});
+
+// Compress uploaded avatar to a tiny 128x128 JPG so it fits in Firestore free tier
+document.getElementById('avatar-file-input').addEventListener('change', (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 128;
+      canvas.height = 128;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, 128, 128);
+      myAvatar = canvas.toDataURL('image/jpeg', 0.72);
+      document.getElementById('settings-avatar-preview').src = myAvatar;
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+});
+
+document.getElementById('btn-save-settings').addEventListener('click', async () => {
+  const newName = document.getElementById('settings-username-input').value.trim();
+  if (newName) myDisplayName = newName;
+  localStorage.setItem('duet_display', myDisplayName);
+  localStorage.setItem('duet_avatar', myAvatar);
+  syncProfileUI();
+  await saveProfileToFirebase();
+  document.getElementById('settings-modal').classList.add('hidden');
+});
