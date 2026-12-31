@@ -1,6 +1,6 @@
 // PASTE YOUR OWN FIREBASE CONFIG HERE
   const FIREBASE_CONFIG = {
-    apiKey: "YOUR_API_KEY",
+    apiKey: "AIzaSyBqR2Aj-RzUgJxa78KqcLLsjrVn-_1-y5M",
     authDomain: "my-messager-app-wowow.firebaseapp.com",
     projectId: "my-messager-app-wowow",
     storageBucket: "my-messager-app-wowow.firebasestorage.app",
