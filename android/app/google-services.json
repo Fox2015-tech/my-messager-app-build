@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "955778404447",
+    "project_id": "my-messager-app-wowow",
+    "storage_bucket": "my-messager-app-wowow.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:955778404447:android:020a97e085e0d8886e0bea",
+        "android_client_info": {
+          "package_name": "com.duet.privatechat"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBqR2Aj-RzUgJxa78KqcLLsjrVn-_1-y5M"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
