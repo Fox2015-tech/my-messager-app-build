@@ -2,6 +2,7 @@ name: Build Desktop Apps (Windows & macOS)
 
 on:
   push:
+    branches: [ main, master ]
     tags:
       - "v*.*.*"
   workflow_dispatch:
@@ -44,7 +45,7 @@ jobs:
       - name: Install Dependencies
         run: npm install
 
-    - name: Build macOS Installer (.dmg)
+      - name: Build macOS Installer (.dmg)
         run: npx electron-builder --mac --universal --publish never
 
       - name: Upload macOS Installer
