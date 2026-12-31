@@ -1,12 +1,12 @@
 // PASTE YOUR OWN FIREBASE CONFIG HERE
-const firebaseConfig = {
-  apiKey: "YOUR_API_KEY",
-  authDomain: "YOUR_PROJECT.firebaseapp.com",
-  projectId: "YOUR_PROJECT_ID",
-  storageBucket: "YOUR_PROJECT.appspot.com",
-  messagingSenderId: "YOUR_SENDER_ID",
-  appId: "YOUR_APP_ID"
-};
+  const FIREBASE_CONFIG = {
+    apiKey: "YOUR_API_KEY",
+    authDomain: "my-messager-app-wowow.firebaseapp.com",
+    projectId: "my-messager-app-wowow",
+    storageBucket: "my-messager-app-wowow.firebasestorage.app",
+    messagingSenderId: "955778404447",
+    appId: "YOUR_FIREBASE_WEB_APP_ID",
+  };
 
 firebase.initializeApp(firebaseConfig);
 const db = firebase.firestore();
