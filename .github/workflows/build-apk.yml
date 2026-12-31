@@ -31,9 +31,16 @@ jobs:
         run: npm install
 
       - name: Sync Capacitor
-        run: |
-          npx cap add android || true
-          npx cap sync android
+     run: |
+       mkdir -p /tmp/android-backup
+       [ -f android/app/google-services.json ] && cp android/app/google-services.json /tmp/android-backup/
+       [ -f android/app/src/main/res/drawable/ic_stat_icon.png ] && cp android/app/src/main/res/drawable/ic_stat_icon.png /tmp/android-backup/
+       rm -rf android
+       npx cap add android
+       mkdir -p android/app/src/main/res/drawable
+       [ -f /tmp/android-backup/google-services.json ] && cp /tmp/android-backup/google-services.json android/app/google-services.json
+       [ -f /tmp/android-backup/ic_stat_icon.png ] && cp /tmp/android-backup/ic_stat_icon.png android/app/src/main/res/drawable/ic_stat_icon.png
+       npx cap sync android
 
       - name: Build Android APK
         run: |
