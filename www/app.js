@@ -5,7 +5,7 @@
     projectId: "my-messager-app-wowow",
     storageBucket: "my-messager-app-wowow.firebasestorage.app",
     messagingSenderId: "955778404447",
-    appId: "YOUR_FIREBASE_WEB_APP_ID",
+    appId: "1:955778404447:android:020a97e085e0d8886e0bea",
   };
 
 firebase.initializeApp(firebaseConfig);
