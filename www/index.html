@@ -1,196 +1,184 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="liquid">
 <head>
-  <meta charset="UTF-8" />
-  <meta
-    name="viewport"
-    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
-  />
-  <meta name="theme-color" content="#0b0f14" />
-  <title>Duet</title>
-  <link rel="icon" type="image/jpeg" href="assets/icon.jpg" />
-  <link rel="stylesheet" href="style.css" />
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Duet Messenger</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
 </head>
 <body>
-  <!-- Xbox-style top sliding notification banner -->
-  <div id="xbox-banner" class="xbox-banner" role="status" aria-live="polite" aria-label="New notification">
-    <div class="xbox-icon-wrap">
-      <img src="assets/icon.jpg" alt="Duet" class="xbox-icon" />
+
+  <!-- Animated background orbs (visible in Liquid Glass mode) -->
+  <div class="glass-bg">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+  </div>
+
+  <!-- Splash Screen -->
+  <div id="splash-screen" class="splash-screen">
+    <img src="assets/splash.jpg" alt="Duet Splash" class="splash-img">
+  </div>
+
+  <!-- Xbox-Style Notification Toast -->
+  <div id="xbox-toast" class="xbox-toast">
+    <div class="xbox-badge">
+      <img src="assets/icon.jpg" alt="Icon" id="toast-icon" class="xbox-icon">
     </div>
-    <div class="xbox-text">
-      <div class="xbox-top-row">
-        <span id="xbox-sender" class="xbox-sender">Duet</span>
-        <span class="xbox-badge">NEW</span>
-      </div>
-      <div id="xbox-preview" class="xbox-preview">New message</div>
+    <div class="xbox-toast-content">
+      <div class="xbox-sender" id="toast-sender">Friend</div>
+      <div class="xbox-msg" id="toast-body">Sent a message</div>
     </div>
   </div>
 
-  <!-- Splash / Room Setup Screen -->
-  <section id="splash-screen" class="screen splash-screen">
-    <div class="splash-card">
-      <div class="brand-header">
-        <img src="assets/icon.jpg" alt="Duet" class="brand-icon" />
-        <h1 class="brand-title">Duet</h1>
-        <p class="brand-subtitle">Private messenger &amp; calling for two</p>
-      </div>
-
-      <form id="join-form" class="setup-form" autocomplete="off">
-        <label class="field-label" for="input-username">Your Name</label>
-        <input
-          id="input-username"
-          class="text-input"
-          type="text"
-          maxlength="32"
-          placeholder="e.g. Alex"
-          required
-        />
-
-        <label class="field-label" for="input-partner">Partner Name</label>
-        <input
-          id="input-partner"
-          class="text-input"
-          type="text"
-          maxlength="32"
-          placeholder="e.g. Sam"
-        />
-
-        <label class="field-label" for="input-room">Private Room Code</label>
-        <input
-          id="input-room"
-          class="text-input"
-          type="text"
-          maxlength="48"
-          placeholder="e.g. our-secret-room"
-          required
-        />
-
-        <div id="join-error" class="join-error hidden" role="alert"></div>
-
-        <button id="join-btn" type="submit" class="primary-btn">Enter Duet</button>
-      </form>
+  <!-- Login Screen -->
+  <div id="login-screen" class="screen login-screen hidden">
+    <div class="login-card glass-panel">
+      <img src="assets/icon.jpg" alt="Duet Icon" class="login-logo">
+      <h1>Duet</h1>
+      <p class="muted">Private chats, groups &amp; calls</p>
+      <input type="text" id="username-input" placeholder="Your username (e.g. fox)" autocomplete="off">
+      <input type="text" id="friend-input" placeholder="First friend's username (optional)" autocomplete="off">
+      <button id="btn-enter-chat" class="primary-btn">Enter Duet</button>
     </div>
-  </section>
+  </div>
 
-  <!-- Main Chat Screen -->
-  <section id="chat-screen" class="screen chat-screen hidden">
-    <header class="chat-header">
-      <div class="header-left">
-        <img src="assets/icon.jpg" alt="Duet" class="header-avatar" />
-        <div class="header-info">
-          <h2 id="chat-title" class="chat-title">Duet</h2>
-          <span id="chat-status" class="chat-status">Private room</span>
+  <!-- Main App Layout -->
+  <div id="app-shell" class="app-shell hidden">
+
+    <!-- Sidebar / Chat List -->
+    <aside id="sidebar" class="sidebar glass-panel">
+      <div class="sidebar-header">
+        <div class="me-badge" id="btn-open-settings" title="Profile &amp; Theme Settings">
+          <img id="my-avatar" src="assets/icon.jpg" alt="Me" class="avatar-sm">
+          <div class="me-text">
+            <strong id="my-display-name">Me</strong>
+            <span class="muted tiny">Tap for settings</span>
+          </div>
         </div>
+        <button id="btn-settings-icon" class="icon-btn" title="Settings">⚙️</button>
       </div>
 
-      <div class="header-actions">
-        <button id="btn-voice-call" type="button" class="icon-btn" title="Voice Call" aria-label="Voice Call">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z" />
-          </svg>
-        </button>
-
-        <button id="btn-video-call" type="button" class="icon-btn" title="Video Call" aria-label="Video Call">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <polygon points="23 7 16 12 23 17 23 7" />
-            <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
-          </svg>
-        </button>
-
-        <button id="btn-test-banner" type="button" class="icon-btn" title="Test Xbox Banner" aria-label="Test Xbox Banner">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-            <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-          </svg>
-        </button>
-
-        <button id="btn-settings" type="button" class="icon-btn" title="Room Settings / Sign Out" aria-label="Room Settings">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
-        </button>
+      <div class="sidebar-actions">
+        <button id="btn-new-dm" class="chip-btn">+ DM</button>
+        <button id="btn-new-group" class="chip-btn">+ Group</button>
       </div>
-    </header>
 
-    <!-- Shown only when Firebase placeholders are still present -->
-    <div id="config-warning" class="config-warning hidden" role="alert">
-      Firebase keys are not set yet. Paste <code>YOUR_API_KEY</code> and <code>YOUR_FIREBASE_WEB_APP_ID</code> in <code>www/app.js</code> to sync live messages &amp; calls. You can still tap the bell icon above to preview the Xbox notification banner.
-    </div>
+      <div id="chat-list" class="chat-list"></div>
+    </aside>
 
-    <main id="messages-container" class="messages-container" aria-live="polite">
-      <div id="empty-state" class="empty-state">
-        <img src="assets/icon.jpg" alt="Duet" class="empty-avatar" />
-        <h3 class="empty-title">Your private space is ready</h3>
-        <p class="empty-desc">Say hello below, or tap the phone/camera icons to start a WebRTC call.</p>
+    <!-- Active Chat Panel -->
+    <main id="chat-screen" class="chat-main glass-panel">
+      <header class="app-header">
+        <div class="header-left">
+          <button id="btn-back-list" class="icon-btn mobile-only" title="Chats">←</button>
+          <img id="chat-header-icon" src="assets/icon.jpg" alt="Chat" class="avatar-sm">
+          <div class="header-meta">
+            <h2 id="chat-title">Select a chat</h2>
+            <span id="chat-subtitle" class="status-online">Ready</span>
+          </div>
+        </div>
+        <div class="call-controls">
+          <button id="btn-voice-call" class="icon-btn" title="Voice Call">📞</button>
+          <button id="btn-video-call" class="icon-btn" title="Video Call">📹</button>
+        </div>
+      </header>
+
+      <div id="chat-messages" class="chat-messages">
+        <div class="empty-hint muted">Tap + DM or + Group to start chatting.</div>
+      </div>
+
+      <div class="input-bar">
+        <input type="text" id="msg-input" placeholder="Type a message..." autocomplete="off">
+        <button id="btn-send" class="primary-btn send-btn">Send</button>
       </div>
     </main>
+  </div>
 
-    <form id="message-form" class="composer" autocomplete="off">
-      <input
-        id="message-input"
-        class="composer-input"
-        type="text"
-        maxlength="2000"
-        placeholder="Message..."
-        aria-label="Message"
-      />
-      <button id="send-btn" type="submit" class="send-btn" aria-label="Send message">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <line x1="22" y1="2" x2="11" y2="13" />
-          <polygon points="22 2 15 22 11 13 2 9 22 2" />
-        </svg>
-      </button>
-    </form>
-  </section>
+  <!-- Settings Modal (Theme, Username, Avatar) -->
+  <div id="settings-modal" class="modal hidden">
+    <div class="modal-card glass-panel">
+      <div class="modal-header">
+        <h3>Profile &amp; Appearance</h3>
+        <button class="icon-btn" data-close="settings-modal">✕</button>
+      </div>
 
-  <!-- Incoming Call Modal -->
-  <div id="incoming-call-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="incoming-caller-name">
-    <div class="incoming-card">
-      <div class="pulse-ring">
-        <img src="assets/icon.jpg" alt="Caller" class="incoming-avatar" />
+      <div class="avatar-editor">
+        <img id="settings-avatar-preview" src="assets/icon.jpg" alt="Avatar" class="avatar-lg">
+        <label class="chip-btn upload-label">
+          Change Icon
+          <input type="file" id="avatar-file-input" accept="image/*" hidden>
+        </label>
       </div>
-      <h2 id="incoming-caller-name" class="incoming-name">Partner</h2>
-      <p id="incoming-call-type" class="incoming-type">Incoming Voice Call</p>
-      <div class="incoming-actions">
-        <button id="btn-decline-call" type="button" class="call-action-btn decline">Decline</button>
-        <button id="btn-accept-call" type="button" class="call-action-btn accept">Accept</button>
+
+      <label class="field-label">Username</label>
+      <input type="text" id="settings-username-input" placeholder="Your display name">
+
+      <label class="field-label">UI Mode</label>
+      <div class="theme-picker">
+        <button class="theme-btn" data-theme-pick="dark">🌙 Dark</button>
+        <button class="theme-btn" data-theme-pick="light">☀️ White</button>
+        <button class="theme-btn" data-theme-pick="liquid">🫧 Liquid Glass</button>
       </div>
+
+      <button id="btn-save-settings" class="primary-btn">Save Changes</button>
+    </div>
+  </div>
+
+  <!-- New DM / Group Modal -->
+  <div id="create-chat-modal" class="modal hidden">
+    <div class="modal-card glass-panel">
+      <div class="modal-header">
+        <h3 id="create-modal-title">New Group Chat</h3>
+        <button class="icon-btn" data-close="create-chat-modal">✕</button>
+      </div>
+
+      <div id="group-name-wrap">
+        <label class="field-label">Group Name</label>
+        <input type="text" id="group-name-input" placeholder="e.g. Late Night Squad">
+      </div>
+
+      <label class="field-label" id="members-label">Member Usernames (comma separated)</label>
+      <input type="text" id="group-members-input" placeholder="e.g. alex, sam, jordan">
+
+      <button id="btn-confirm-create-chat" class="primary-btn">Create</button>
+    </div>
+  </div>
+
+  <!-- Incoming Call Banner -->
+  <div id="incoming-call-banner" class="incoming-call glass-panel hidden">
+    <img src="assets/icon.jpg" alt="Caller" class="avatar-sm">
+    <div class="incoming-info">
+      <strong id="incoming-caller-name">Friend</strong>
+      <span id="incoming-call-type" class="muted tiny">Incoming call...</span>
+    </div>
+    <div class="incoming-btns">
+      <button id="btn-answer-call" class="call-btn answer">Answer</button>
+      <button id="btn-decline-call" class="call-btn hangup">Decline</button>
     </div>
   </div>
 
   <!-- Active Call Overlay -->
-  <div id="call-overlay" class="call-overlay hidden" role="dialog" aria-modal="true" aria-label="Active call">
-    <video id="remote-video" class="remote-video" autoplay playsinline></video>
-    <video id="local-video" class="local-video" autoplay playsinline muted></video>
-
-    <div id="audio-call-stage" class="audio-call-stage">
-      <div class="pulse-ring large">
-        <img src="assets/icon.jpg" alt="Duet" class="call-stage-avatar" />
-      </div>
+  <div id="call-screen" class="screen overlay hidden">
+    <div class="video-container">
+      <video id="remote-video" autoplay playsinline></video>
+      <video id="local-video" autoplay playsinline muted class="mini-video"></video>
     </div>
-
-    <div class="call-top-bar">
-      <div id="call-peer-name" class="call-peer-name">Partner</div>
-      <div id="call-state-label" class="call-state-label">Connecting...</div>
-      <div id="call-timer" class="call-timer">00:00</div>
+    <div class="call-info">
+      <h3 id="call-status">Calling...</h3>
+      <span id="call-timer">00:00</span>
     </div>
-
-    <div class="call-controls">
-      <button id="btn-toggle-mic" type="button" class="call-ctrl-btn" title="Mute / Unmute" aria-label="Toggle microphone">Mic</button>
-      <button id="btn-toggle-cam" type="button" class="call-ctrl-btn" title="Camera On / Off" aria-label="Toggle camera">Cam</button>
-      <button id="btn-flip-cam" type="button" class="call-ctrl-btn" title="Flip Camera" aria-label="Flip camera">Flip</button>
-      <button id="btn-end-call" type="button" class="call-ctrl-btn end" title="End Call" aria-label="End call">End</button>
+    <div class="call-actions">
+      <button id="btn-toggle-cam" class="call-btn">Cam Off</button>
+      <button id="btn-toggle-mic" class="call-btn">Mute</button>
+      <button id="btn-hangup" class="call-btn hangup">End</button>
     </div>
   </div>
 
-  <!-- Firebase Compat SDKs (no bundler required) -->
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-
-  <!-- Duet App Scripts -->
   <script src="notifications.js"></script>
-  <script src="webrtc.js"></script>
   <script src="app.js"></script>
+  <script src="webrtc.js"></script>
 </body>
 </html>
