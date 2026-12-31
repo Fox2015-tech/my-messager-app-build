@@ -1,15 +1,17 @@
 // PASTE YOUR OWN FIREBASE CONFIG HERE
-  const FIREBASE_CONFIG = {
-    apiKey: "AIzaSyBqR2Aj-RzUgJxa78KqcLLsjrVn-_1-y5M",
-    authDomain: "my-messager-app-wowow.firebaseapp.com",
-    projectId: "my-messager-app-wowow",
-    storageBucket: "my-messager-app-wowow.firebasestorage.app",
-    messagingSenderId: "955778404447",
-    appId: "1:955778404447:android:020a97e085e0d8886e0bea",
-  };
+const firebaseConfig = {
+  apiKey: "AIzaSyAidCOnOyKGd1QhXysF2LgCN2Xs-BegXCc",
+  authDomain: "my-messager-app-wowow.firebaseapp.com",
+  projectId: "my-messager-app-wowow",
+  storageBucket: "my-messager-app-wowow.firebasestorage.app",
+  messagingSenderId: "955778404447",
+  appId: "1:955778404447:web:aeeff083889e71306e0bea",
+  measurementId: "G-ZCLKXTJ313"
+};
 
-firebase.initializeApp(firebaseConfig);
-const db = firebase.firestore();
+// Initialize Firebase
+const app = initializeApp(firebaseConfig);
+const analytics = getAnalytics(app);
 
 let myUsername = localStorage.getItem('duet_me') || '';
 let myDisplayName = localStorage.getItem('duet_display') || myUsername;
