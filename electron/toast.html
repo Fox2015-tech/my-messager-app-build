@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Duet Notification</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+    }
+
+    .xbox-pill {
+      width: 344px;
+      height: 68px;
+      background: rgba(16, 20, 30, 0.96);
+      border: 2px solid #10b981;
+      border-radius: 999px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 18px 8px 10px;
+      box-shadow: 0 8px 24px rgba(16, 185, 129, 0.35), 0 4px 14px rgba(0, 0, 0, 0.65);
+      cursor: pointer;
+      animation: popIn 0.35s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+    }
+
+    @keyframes popIn {
+      0% { transform: scale(0.75) translateY(20px); opacity: 0; }
+      100% { transform: scale(1) translateY(0); opacity: 1; }
+    }
+
+    .badge {
+      width: 46px;
+      height: 46px;
+      border-radius: 50%;
+      overflow: hidden;
+      border: 2px solid #10b981;
+      flex-shrink: 0;
+    }
+
+    .badge img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .text {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .sender {
+      font-size: 13px;
+      font-weight: 700;
+      color: #10b981;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .msg {
+      font-size: 13.5px;
+      color: #f3f4f6;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 2px;
+    }
+  </style>
+</head>
+<body>
+  <div class="xbox-pill" id="pill">
+    <div class="badge">
+      <img src="../www/assets/icon.jpg" alt="Duet Icon">
+    </div>
+    <div class="text">
+      <div class="sender" id="sender">Friend</div>
+      <div class="msg" id="msg">Sent a message</div>
+    </div>
+  </div>
+
+  <script>
+    const pill = document.getElementById('pill');
+    const senderEl = document.getElementById('sender');
+    const msgEl = document.getElementById('msg');
+
+    function playChime() {
+      const audio = new Audio('../www/assets/xbox-ping.mp3');
+      audio.play().catch(() => {});
+    }
+
+    window.desktopNotify.onRenderToast(({ sender, message }) => {
+      senderEl.textContent = sender || 'Friend';
+      msgEl.textContent = message || 'New message';
+      pill.style.animation = 'none';
+      pill.offsetHeight; // restart animation
+      pill.style.animation = 'popIn 0.35s cubic-bezier(0.175, 0.885, 0.32, 1.275)';
+      playChime();
+    });
+
+    pill.addEventListener('click', () => {
+      window.desktopNotify.focusMain();
+    });
+  </script>
+</body>
+</html>
