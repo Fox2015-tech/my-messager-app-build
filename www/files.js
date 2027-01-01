@@ -184,13 +184,30 @@ function downloadFileWithProgress(msg, btn, statusEl, bar, previewWrap) {
     }
   };
 
-  xhr.onload = () => {
+  xhr.onload = async () => {
     if (xhr.status >= 200 && xhr.status < 300 && xhr.response) {
-      const blob = xhr.response;
-      const blobUrl = URL.createObjectURL(blob);
-      const mime = msg.fileType || blob.type || '';
+      const rawBlob = xhr.response;
+      const serverType = (rawBlob.type || xhr.getResponseHeader('content-type') || '').toLowerCase();
 
-      if (previewWrap && previewWrap.children.length === 0) {
+      // Catch when a file host returns an HTML error/redirect page instead of the real file
+      if (serverType.includes('text/html') || rawBlob.size === 0) {
+        bar.hide();
+        statusEl.textContent = `${formatBytes(msg.fileSize)} • Host returned a webpage instead of media (opening link...)`;
+        btn.disabled = false;
+        btn.textContent = 'Open Direct Link';
+        btn.onclick = () => window.open(msg.fileUrl || msg.pageUrl, '_blank', 'noopener');
+        return;
+      }
+
+      // Force the original MIME type so video/audio players recognize the file
+      const mime = msg.fileType || rawBlob.type || 'application/octet-stream';
+      const typedBlob = new Blob([rawBlob], { type: mime });
+      const blobUrl = URL.createObjectURL(typedBlob);
+
+      // Clear any broken initial player and attach the fresh local blob player
+      if (previewWrap) {
+        previewWrap.innerHTML = '';
+
         if (mime.startsWith('image/')) {
           const img = document.createElement('img');
           img.src = blobUrl;
@@ -204,21 +221,98 @@ function downloadFileWithProgress(msg, btn, statusEl, bar, previewWrap) {
           vid.src = blobUrl;
           vid.controls = true;
           vid.playsInline = true;
+          vid.preload = 'auto';
           vid.style.maxWidth = '100%';
           vid.style.borderRadius = '12px';
           vid.style.display = 'block';
           vid.style.marginBottom = '8px';
           previewWrap.appendChild(vid);
+          vid.load();
         } else if (mime.startsWith('audio/') || msg.type === 'voice') {
           const audio = document.createElement('audio');
           audio.src = blobUrl;
           audio.controls = true;
+          audio.preload = 'auto';
           audio.style.width = '100%';
           audio.style.maxWidth = '260px';
           audio.style.marginBottom = '8px';
           previewWrap.appendChild(audio);
+          audio.load();
         }
       }
+
+      if (msg.type !== 'voice') {
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = msg.fileName || 'download';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+
+      bar.set(100);
+      statusEl.textContent = `${formatBytes(typedBlob.size)} • ${msg.type === 'voice' ? 'Ready to play!' : 'Downloaded!'}`;
+      btn.disabled = false;
+      btn.textContent = msg.type === 'voice' ? 'Reload Audio' : 'Download Again';
+    } else {
+      statusEl.textContent = `${formatBytes(msg.fileSize)} • Link expired`;
+      btn.disabled = false;
+      btn.textContent = 'Retry';
+    }
+  };
+
+  xhr.onerror = () => {
+    const a = document.createElement('a');
+    a.href = msg.fileUrl || msg.pageUrl;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    bar.hide();
+    statusEl.textContent = `${formatBytes(msg.fileSize)} • Opened direct download`;
+    btn.disabled = false;
+    btn.textContent = 'Download';
+  };
+
+  xhr.send();
+}
+
+// Render file or voice-note bubble (called by app.js)
+function renderFileMessageBubble(div, msg) {
+  const isVoice = msg.type === 'voice';
+
+  const title = document.createElement('div');
+  title.style.fontWeight = '700';
+  title.style.wordBreak = 'break-all';
+  title.textContent = isVoice ? '🎤 Voice Note' : `📎 ${msg.fileName || 'File'}`;
+  div.appendChild(title);
+
+  const status = document.createElement('div');
+  status.className = 'tiny';
+  status.style.opacity = '0.85';
+  status.style.marginTop = '4px';
+  status.textContent = `${formatBytes(msg.fileSize)} • ${isVoice ? 'Tap Download to play' : 'Ready to download'}`;
+  div.appendChild(status);
+
+  const previewWrap = document.createElement('div');
+  previewWrap.style.marginTop = '8px';
+  div.appendChild(previewWrap);
+
+  const bar = createProgressBar();
+  bar.hide();
+  div.appendChild(bar.el);
+
+  const btn = document.createElement('button');
+  btn.className = 'chip-btn';
+  btn.style.marginTop = '8px';
+  btn.style.width = '100%';
+  btn.textContent = isVoice ? 'Load & Play Voice Note' : 'Download';
+  btn.addEventListener('click', () => {
+    downloadFileWithProgress(msg, btn, status, bar, previewWrap);
+  });
+  div.appendChild(btn);
+}
 
       if (msg.type !== 'voice') {
         const a = document.createElement('a');
