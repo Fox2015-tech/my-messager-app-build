@@ -13,7 +13,8 @@
     "@capacitor/android": "^6.0.0",
     "@capacitor/cli": "^6.0.0",
     "@capacitor/core": "^6.0.0",
-    "@capacitor/push-notifications": "^6.0.0"
+    "@capacitor/push-notifications": "^6.0.0",
+    "electron-updater": "^6.8.11"
   },
   "devDependencies": {
     "electron": "^45.8.3",
@@ -22,6 +23,13 @@
   "build": {
     "appId": "com.duet.privatechat",
     "productName": "Duet",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Fox2015-tech",
+        "repo": "my-messager-app-build"
+      }
+    ],
     "files": [
       "electron/**/*",
       "www/**/*"
