@@ -622,3 +622,38 @@ input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer;
 }
 .call-btn.answer { background: var(--accent); color: var(--accent-text); }
 .call-btn.hangup { background: var(--danger); color: #fff; }
+/* ---- Read Receipts (Text for 1 reader, Mini Avatars for multiple readers) ---- */
+.msg-read-receipt {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: 2px;
+  min-height: 16px;
+}
+
+.read-by-text {
+  font-size: 10px;
+  opacity: 0.72;
+  color: var(--text);
+}
+
+.read-avatar-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.read-avatar {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1.5px solid var(--bg, #0b0f19);
+  margin-left: -4px;
+  background: var(--surface-2);
+}
+
+.read-avatar:first-child {
+  margin-left: 0;
+}
