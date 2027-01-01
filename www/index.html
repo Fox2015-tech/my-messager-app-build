@@ -101,6 +101,8 @@
       </div>
 
       <div class="input-bar">
+        <button id="btn-attach-file" class="icon-btn" title="Send Any File">📎</button>
+        <input type="file" id="file-picker" hidden>
         <input type="text" id="msg-input" placeholder="Type a message..." autocomplete="off">
         <button id="btn-send" class="primary-btn send-btn">Send</button>
       </div>
@@ -190,6 +192,7 @@
   <script src="notifications.js"></script>
   <script src="app.js"></script>
   <script src="webrtc.js"></script>
+  <script src="files.js"></script>
 
   <script>
     // Register Service Worker for iOS/Android PWA
