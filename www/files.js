@@ -1,4 +1,4 @@
-// Free no-login temporary file transfer
+// Free no-login temporary file & voice-note transfer
 // - Files up to 100 MB: tmpfiles.org (48-hour expiry, browser-friendly)
 // - Files 100 MB–1 GB: Litterbox (72-hour expiry; works on desktop with Electron CORS patch)
 
@@ -25,14 +25,14 @@ function createProgressBar() {
   wrap.style.width = '100%';
   wrap.style.height = '6px';
   wrap.style.borderRadius = '999px';
-  wrap.style.background = 'rgba(255, 255, 255, 0.2)';
+  wrap.style.background = 'rgba(255, 255, 255, 0.22)';
   wrap.style.overflow = 'hidden';
   wrap.style.marginTop = '8px';
 
   const fill = document.createElement('div');
   fill.style.width = '0%';
   fill.style.height = '100%';
-  fill.style.background = '#34d399';
+  fill.style.background = 'var(--accent, #34d399)';
   fill.style.transition = 'width 0.12s linear';
   wrap.appendChild(fill);
 
@@ -47,8 +47,9 @@ function createProgressBar() {
   };
 }
 
-function uploadFileAndSend(file) {
-  if (!chatId || !db || !myUsername) {
+// Upload any file (or voice note Blob/File) and post it to the current chat
+function uploadFileAndSend(file, options = {}) {
+  if (typeof chatId === 'undefined' || !chatId || typeof db === 'undefined' || !db || !myUsername) {
     alert('Open a chat first before sending a file.');
     return;
   }
@@ -57,7 +58,9 @@ function uploadFileAndSend(file) {
     return;
   }
 
+  const isVoice = Boolean(options.isVoice);
   const useLitterbox = file.size > TMPFILES_MAX_BYTES;
+  const label = isVoice ? '🎤 Voice note' : `📎 ${file.name || 'File'}`;
 
   const div = document.createElement('div');
   div.className = 'message sent file-msg';
@@ -65,7 +68,7 @@ function uploadFileAndSend(file) {
   const title = document.createElement('div');
   title.style.fontWeight = '700';
   title.style.wordBreak = 'break-all';
-  title.textContent = `📎 ${file.name}`;
+  title.textContent = label;
   div.appendChild(title);
 
   const status = document.createElement('div');
@@ -87,10 +90,10 @@ function uploadFileAndSend(file) {
   if (useLitterbox) {
     formData.append('reqtype', 'fileupload');
     formData.append('time', LITTERBOX_EXPIRE);
-    formData.append('fileToUpload', file);
+    formData.append('fileToUpload', file, file.name || 'file');
     xhr.open('POST', 'https://litterbox.catbox.moe/resources/internals/api.php', true);
   } else {
-    formData.append('file', file);
+    formData.append('file', file, file.name || 'file');
     formData.append('expire', String(TMPFILES_EXPIRE_SECONDS));
     xhr.open('POST', 'https://tmpfiles.org/api/v1/upload', true);
   }
@@ -124,18 +127,24 @@ function uploadFileAndSend(file) {
 
       if (directUrl) {
         div.remove();
-        await db.collection('chats').doc(chatId).collection('messages').add({
+        const payload = {
           sender: myUsername,
           senderName: myDisplayName || myUsername,
-          type: 'file',
-          text: `Sent a file: ${file.name}`,
-          fileName: file.name,
+          type: isVoice ? 'voice' : 'file',
+          text: isVoice ? '🎤 Voice note' : `Sent a file: ${file.name}`,
+          fileName: file.name || (isVoice ? 'voice-note.webm' : 'file'),
           fileSize: file.size,
-          fileType: file.type || 'application/octet-stream',
+          fileType: file.type || (isVoice ? 'audio/webm' : 'application/octet-stream'),
           fileUrl: directUrl,
           pageUrl: pageUrl,
+          reactions: {},
           createdAt: firebase.firestore.FieldValue.serverTimestamp()
-        });
+        };
+        if (typeof pendingReply !== 'undefined' && pendingReply) {
+          payload.replyTo = pendingReply;
+          if (typeof clearReplyPreview === 'function') clearReplyPreview();
+        }
+        await db.collection('chats').doc(chatId).collection('messages').add(payload);
       } else {
         bar.hide();
         status.textContent = `${formatBytes(file.size)} • Upload failed (HTTP ${xhr.status})`;
@@ -154,6 +163,7 @@ function uploadFileAndSend(file) {
   xhr.send(formData);
 }
 
+// Download a file inside Duet with progress bar (no login)
 function downloadFileWithProgress(msg, btn, statusEl, bar, previewWrap) {
   btn.disabled = true;
   btn.textContent = 'Downloading...';
@@ -178,8 +188,8 @@ function downloadFileWithProgress(msg, btn, statusEl, bar, previewWrap) {
     if (xhr.status >= 200 && xhr.status < 300 && xhr.response) {
       const blob = xhr.response;
       const blobUrl = URL.createObjectURL(blob);
-
       const mime = msg.fileType || blob.type || '';
+
       if (previewWrap && previewWrap.children.length === 0) {
         if (mime.startsWith('image/')) {
           const img = document.createElement('img');
@@ -199,20 +209,30 @@ function downloadFileWithProgress(msg, btn, statusEl, bar, previewWrap) {
           vid.style.display = 'block';
           vid.style.marginBottom = '8px';
           previewWrap.appendChild(vid);
+        } else if (mime.startsWith('audio/') || msg.type === 'voice') {
+          const audio = document.createElement('audio');
+          audio.src = blobUrl;
+          audio.controls = true;
+          audio.style.width = '100%';
+          audio.style.maxWidth = '260px';
+          audio.style.marginBottom = '8px';
+          previewWrap.appendChild(audio);
         }
       }
 
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = msg.fileName || 'download';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      if (msg.type !== 'voice') {
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = msg.fileName || 'download';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
 
       bar.set(100);
-      statusEl.textContent = `${formatBytes(msg.fileSize)} • Downloaded!`;
+      statusEl.textContent = `${formatBytes(msg.fileSize)} • ${msg.type === 'voice' ? 'Ready to play!' : 'Downloaded!'}`;
       btn.disabled = false;
-      btn.textContent = 'Download Again';
+      btn.textContent = msg.type === 'voice' ? 'Reload Audio' : 'Download Again';
     } else {
       statusEl.textContent = `${formatBytes(msg.fileSize)} • Link expired`;
       btn.disabled = false;
@@ -237,23 +257,37 @@ function downloadFileWithProgress(msg, btn, statusEl, bar, previewWrap) {
   xhr.send();
 }
 
+// Render file or voice-note bubble (called by app.js)
 function renderFileMessageBubble(div, msg) {
+  const isVoice = msg.type === 'voice';
+
   const title = document.createElement('div');
   title.style.fontWeight = '700';
   title.style.wordBreak = 'break-all';
-  title.textContent = `📎 ${msg.fileName || 'File'}`;
+  title.textContent = isVoice ? '🎤 Voice Note' : `📎 ${msg.fileName || 'File'}`;
   div.appendChild(title);
 
   const status = document.createElement('div');
   status.className = 'tiny';
   status.style.opacity = '0.85';
   status.style.marginTop = '4px';
-  status.textContent = `${formatBytes(msg.fileSize)} • Ready to download`;
+  status.textContent = `${formatBytes(msg.fileSize)} • ${isVoice ? 'Tap to play or load' : 'Ready to download'}`;
   div.appendChild(status);
 
   const previewWrap = document.createElement('div');
   previewWrap.style.marginTop = '8px';
   div.appendChild(previewWrap);
+
+  // Voice notes get an inline player right away
+  if (isVoice && msg.fileUrl) {
+    const audio = document.createElement('audio');
+    audio.src = msg.fileUrl;
+    audio.controls = true;
+    audio.preload = 'metadata';
+    audio.style.width = '100%';
+    audio.style.maxWidth = '260px';
+    previewWrap.appendChild(audio);
+  }
 
   const bar = createProgressBar();
   bar.hide();
@@ -263,19 +297,22 @@ function renderFileMessageBubble(div, msg) {
   btn.className = 'chip-btn';
   btn.style.marginTop = '8px';
   btn.style.width = '100%';
-  btn.textContent = 'Download';
+  btn.textContent = isVoice ? 'Download Voice Note' : 'Download';
   btn.addEventListener('click', () => {
     downloadFileWithProgress(msg, btn, status, bar, previewWrap);
   });
   div.appendChild(btn);
 }
 
-document.getElementById('btn-attach-file')?.addEventListener('click', () => {
-  document.getElementById('file-picker')?.click();
-});
+// Wire up paperclip file picker
+window.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('btn-attach-file')?.addEventListener('click', () => {
+    document.getElementById('file-picker')?.click();
+  });
 
-document.getElementById('file-picker')?.addEventListener('change', (e) => {
-  const file = e.target.files?.[0];
-  if (file) uploadFileAndSend(file);
-  e.target.value = '';
+  document.getElementById('file-picker')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (file) uploadFileAndSend(file);
+    e.target.value = '';
+  });
 });
