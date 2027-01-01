@@ -20,7 +20,7 @@
 </head>
 <body>
 
-  <!-- Animated background orbs (visible in Liquid Glass mode) -->
+  <!-- Full-screen sharp background layer (NO blur applied here) -->
   <div class="glass-bg">
     <div class="orb orb-1"></div>
     <div class="orb orb-2"></div>
@@ -100,16 +100,33 @@
         <div class="empty-hint muted">Tap + DM or + Group to start chatting.</div>
       </div>
 
+      <!-- Quote-Reply Preview Bar -->
+      <div id="reply-preview" class="reply-preview hidden">
+        <div class="reply-preview-text">
+          <strong id="reply-preview-sender">Replying</strong>
+          <span id="reply-preview-body" class="muted tiny"></span>
+        </div>
+        <button id="btn-cancel-reply" class="icon-btn" title="Cancel reply">✕</button>
+      </div>
+
+      <!-- Recording Indicator Bar -->
+      <div id="voice-recording-bar" class="voice-recording-bar hidden">
+        <span class="rec-dot"></span>
+        <span id="voice-recording-timer">Recording 0:00</span>
+        <button id="btn-cancel-voice" class="chip-btn">Cancel</button>
+      </div>
+
       <div class="input-bar">
         <button id="btn-attach-file" class="icon-btn" title="Send Any File">📎</button>
         <input type="file" id="file-picker" hidden>
         <input type="text" id="msg-input" placeholder="Type a message..." autocomplete="off">
+        <button id="btn-voice-note" class="icon-btn" title="Hold to record voice note">🎤</button>
         <button id="btn-send" class="primary-btn send-btn">Send</button>
       </div>
     </main>
   </div>
 
-  <!-- Settings Modal (Theme, Username, Avatar) -->
+  <!-- Settings Modal (Theme, Wallpaper, Glass Sliders, Accent, Profile) -->
   <div id="settings-modal" class="modal hidden">
     <div class="modal-card glass-panel">
       <div class="modal-header">
@@ -133,6 +150,44 @@
         <button class="theme-btn" data-theme-pick="dark">🌙 Dark</button>
         <button class="theme-btn" data-theme-pick="light">☀️ White</button>
         <button class="theme-btn" data-theme-pick="liquid">🫧 Liquid Glass</button>
+      </div>
+
+      <label class="field-label">Liquid Glass Wallpaper</label>
+      <div class="wallpaper-picker">
+        <button class="wp-btn" data-wp="orbs">✨ Orbs</button>
+        <button class="wp-btn" data-wp="beach">🏖️ Beach</button>
+        <button class="wp-btn" data-wp="sunset">🌅 Sunset</button>
+        <button class="wp-btn" data-wp="ocean">🌊 Ocean</button>
+        <label class="wp-btn upload-label">
+          📁 Custom
+          <input type="file" id="wp-file-input" accept="image/*" hidden>
+        </label>
+      </div>
+
+      <div class="slider-group">
+        <div class="slider-header">
+          <label class="field-label">Glass Blur</label>
+          <span id="glass-blur-value" class="tiny muted">18px</span>
+        </div>
+        <input type="range" id="glass-blur-slider" min="0" max="40" value="18">
+      </div>
+
+      <div class="slider-group">
+        <div class="slider-header">
+          <label class="field-label">Glass Opacity</label>
+          <span id="glass-opacity-value" class="tiny muted">16%</span>
+        </div>
+        <input type="range" id="glass-opacity-slider" min="5" max="75" value="16">
+      </div>
+
+      <label class="field-label">Accent Color</label>
+      <div class="accent-picker">
+        <button class="accent-swatch" data-accent-pick="#34d399" style="background:#34d399;" title="Emerald"></button>
+        <button class="accent-swatch" data-accent-pick="#38bdf8" style="background:#38bdf8;" title="Sky"></button>
+        <button class="accent-swatch" data-accent-pick="#a855f7" style="background:#a855f7;" title="Purple"></button>
+        <button class="accent-swatch" data-accent-pick="#fb7185" style="background:#fb7185;" title="Coral"></button>
+        <button class="accent-swatch" data-accent-pick="#facc15" style="background:#facc15;" title="Gold"></button>
+        <input type="color" id="accent-color-input" class="accent-custom" value="#34d399" title="Custom color">
       </div>
 
       <button id="btn-save-settings" class="primary-btn">Save Changes</button>
@@ -190,12 +245,11 @@
   </div>
 
   <script src="notifications.js"></script>
+  <script src="files.js"></script>
   <script src="app.js"></script>
   <script src="webrtc.js"></script>
-  <script src="files.js"></script>
 
   <script>
-    // Register Service Worker for iOS/Android PWA
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
       window.addEventListener('load', () => {
         navigator.serviceWorker.register('./sw.js').catch((err) => {
@@ -204,7 +258,6 @@
       });
     }
 
-    // Detect if Duet is running as an installed Home Screen app
     const isStandalone =
       window.matchMedia('(display-mode: standalone)').matches ||
       window.navigator.standalone === true;
