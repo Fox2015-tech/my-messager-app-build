@@ -1,10 +1,9 @@
-// Free no-login temporary file & voice-note transfer
-// - Files up to 100 MB: tmpfiles.org (48-hour expiry, browser-friendly)
-// - Files 100 MB–1 GB: Litterbox (72-hour expiry; works on desktop with Electron CORS patch)
+// Hybrid free file & voice-note transfer:
+// - Voice notes & small images (<= ~680 KB): saved directly in Firestore (no CORS, no expiring links)
+// - Bigger files / videos (> ~680 KB up to 1 GB): Litterbox (72-hour expiry; direct media links)
 
-const TMPFILES_MAX_BYTES = 100 * 1024 * 1024; // 100 MB
+const FIRESTORE_INLINE_MAX_BYTES = 680 * 1024; // ~680 KB raw = safely under Firestore's 1 MiB doc limit
 const LITTERBOX_MAX_BYTES = 1024 * 1024 * 1024; // 1 GB
-const TMPFILES_EXPIRE_SECONDS = 172800; // 48 hours
 const LITTERBOX_EXPIRE = '72h';
 
 function formatBytes(bytes) {
@@ -12,12 +11,6 @@ function formatBytes(bytes) {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
-function toTmpfilesDirectUrl(pageUrl) {
-  if (!pageUrl) return '';
-  if (pageUrl.includes('tmpfiles.org/dl/')) return pageUrl;
-  return pageUrl.replace('tmpfiles.org/', 'tmpfiles.org/dl/');
 }
 
 function createProgressBar() {
@@ -47,20 +40,64 @@ function createProgressBar() {
   };
 }
 
-// Upload any file (or voice note Blob/File) and post it to the current chat
-function uploadFileAndSend(file, options = {}) {
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+// Upload voice notes & small images directly into Firestore; bigger files use Litterbox
+async function uploadFileAndSend(file, options = {}) {
   if (typeof chatId === 'undefined' || !chatId || typeof db === 'undefined' || !db || !myUsername) {
     alert('Open a chat first before sending a file.');
     return;
   }
+
+  const isVoice = Boolean(options.isVoice);
+  const fileType = file.type || (isVoice ? 'audio/webm' : 'application/octet-stream');
+
+  // 1. Voice notes & small images (<= ~680 KB) -> Firestore inline base64
+  if ((isVoice || fileType.startsWith('image/')) && file.size <= FIRESTORE_INLINE_MAX_BYTES) {
+    const tempDiv = document.createElement('div');
+    tempDiv.className = 'message sent file-msg';
+    tempDiv.textContent = isVoice ? '🎤 Sending voice note...' : `📎 Sending ${file.name}...`;
+    chatMessages.appendChild(tempDiv);
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+
+    try {
+      const dataUrl = await blobToBase64(file);
+      const payload = {
+        sender: myUsername,
+        senderName: myDisplayName || myUsername,
+        type: isVoice ? 'voice' : 'image_inline',
+        text: isVoice ? '🎤 Voice note' : `Sent an image: ${file.name}`,
+        fileName: file.name || (isVoice ? 'voice-note.webm' : 'image.jpg'),
+        fileSize: file.size,
+        fileType: fileType,
+        dataUrl: dataUrl,
+        reactions: {},
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      };
+      if (typeof pendingReply !== 'undefined' && pendingReply) {
+        payload.replyTo = pendingReply;
+        if (typeof clearReplyPreview === 'function') clearReplyPreview();
+      }
+      await db.collection('chats').doc(chatId).collection('messages').add(payload);
+      tempDiv.remove();
+    } catch (err) {
+      tempDiv.textContent = 'Failed to save to Firestore (file may be too large).';
+    }
+    return;
+  }
+
+  // 2. Bigger files (videos, ZIPs, >680 KB up to 1 GB) -> Litterbox
   if (file.size > LITTERBOX_MAX_BYTES) {
     alert('File is over 1 GB (free host limit). Try compressing or splitting it first.');
     return;
   }
-
-  const isVoice = Boolean(options.isVoice);
-  const useLitterbox = true; // Litterbox returns direct media URLs instead of HTML pages
-  const label = isVoice ? '🎤 Voice note' : `📎 ${file.name || 'File'}`;
 
   const div = document.createElement('div');
   div.className = 'message sent file-msg';
@@ -68,7 +105,7 @@ function uploadFileAndSend(file, options = {}) {
   const title = document.createElement('div');
   title.style.fontWeight = '700';
   title.style.wordBreak = 'break-all';
-  title.textContent = label;
+  title.textContent = isVoice ? '🎤 Voice note' : `📎 ${file.name || 'File'}`;
   div.appendChild(title);
 
   const status = document.createElement('div');
@@ -80,23 +117,16 @@ function uploadFileAndSend(file, options = {}) {
 
   const bar = createProgressBar();
   div.appendChild(bar.el);
-
   chatMessages.appendChild(div);
   chatMessages.scrollTop = chatMessages.scrollHeight;
 
   const formData = new FormData();
-  const xhr = new XMLHttpRequest();
+  formData.append('reqtype', 'fileupload');
+  formData.append('time', LITTERBOX_EXPIRE);
+  formData.append('fileToUpload', file, file.name || 'file');
 
-  if (useLitterbox) {
-    formData.append('reqtype', 'fileupload');
-    formData.append('time', LITTERBOX_EXPIRE);
-    formData.append('fileToUpload', file, file.name || 'file');
-    xhr.open('POST', 'https://litterbox.catbox.moe/resources/internals/api.php', true);
-  } else {
-    formData.append('file', file, file.name || 'file');
-    formData.append('expire', String(TMPFILES_EXPIRE_SECONDS));
-    xhr.open('POST', 'https://tmpfiles.org/api/v1/upload', true);
-  }
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', 'https://litterbox.catbox.moe/resources/internals/api.php', true);
 
   xhr.upload.onprogress = (e) => {
     if (e.lengthComputable) {
@@ -107,51 +137,30 @@ function uploadFileAndSend(file, options = {}) {
   };
 
   xhr.onload = async () => {
-    try {
-      let pageUrl = '';
-      let directUrl = '';
-
-      if (useLitterbox) {
-        const resUrl = (xhr.responseText || '').trim();
-        if (xhr.status >= 200 && xhr.status < 300 && resUrl.startsWith('http')) {
-          pageUrl = resUrl;
-          directUrl = resUrl;
-        }
-      } else {
-        const res = JSON.parse(xhr.responseText || '{}');
-        if (xhr.status >= 200 && xhr.status < 300 && res?.status === 'success' && res?.data?.url) {
-          pageUrl = res.data.url;
-          directUrl = toTmpfilesDirectUrl(pageUrl);
-        }
+    const resUrl = (xhr.responseText || '').trim();
+    if (xhr.status >= 200 && xhr.status < 300 && resUrl.startsWith('http')) {
+      div.remove();
+      const payload = {
+        sender: myUsername,
+        senderName: myDisplayName || myUsername,
+        type: isVoice ? 'voice' : 'file',
+        text: isVoice ? '🎤 Voice note' : `Sent a file: ${file.name}`,
+        fileName: file.name || 'file',
+        fileSize: file.size,
+        fileType: fileType,
+        fileUrl: resUrl,
+        pageUrl: resUrl,
+        reactions: {},
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      };
+      if (typeof pendingReply !== 'undefined' && pendingReply) {
+        payload.replyTo = pendingReply;
+        if (typeof clearReplyPreview === 'function') clearReplyPreview();
       }
-
-      if (directUrl) {
-        div.remove();
-        const payload = {
-          sender: myUsername,
-          senderName: myDisplayName || myUsername,
-          type: isVoice ? 'voice' : 'file',
-          text: isVoice ? '🎤 Voice note' : `Sent a file: ${file.name}`,
-          fileName: file.name || (isVoice ? 'voice-note.webm' : 'file'),
-          fileSize: file.size,
-          fileType: file.type || (isVoice ? 'audio/webm' : 'application/octet-stream'),
-          fileUrl: directUrl,
-          pageUrl: pageUrl,
-          reactions: {},
-          createdAt: firebase.firestore.FieldValue.serverTimestamp()
-        };
-        if (typeof pendingReply !== 'undefined' && pendingReply) {
-          payload.replyTo = pendingReply;
-          if (typeof clearReplyPreview === 'function') clearReplyPreview();
-        }
-        await db.collection('chats').doc(chatId).collection('messages').add(payload);
-      } else {
-        bar.hide();
-        status.textContent = `${formatBytes(file.size)} • Upload failed (HTTP ${xhr.status})`;
-      }
-    } catch (err) {
+      await db.collection('chats').doc(chatId).collection('messages').add(payload);
+    } else {
       bar.hide();
-      status.textContent = `${formatBytes(file.size)} • Upload error`;
+      status.textContent = `${formatBytes(file.size)} • Upload failed (HTTP ${xhr.status})`;
     }
   };
 
@@ -163,7 +172,7 @@ function uploadFileAndSend(file, options = {}) {
   xhr.send(formData);
 }
 
-// Download a file inside Duet with progress bar (no login)
+// Download external files inside Duet with progress bar & MIME validation
 function downloadFileWithProgress(msg, btn, statusEl, bar, previewWrap) {
   btn.disabled = true;
   btn.textContent = 'Downloading...';
@@ -189,7 +198,6 @@ function downloadFileWithProgress(msg, btn, statusEl, bar, previewWrap) {
       const rawBlob = xhr.response;
       const serverType = (rawBlob.type || xhr.getResponseHeader('content-type') || '').toLowerCase();
 
-      // Catch when a file host returns an HTML error/redirect page instead of real media
       if (serverType.includes('text/html') || rawBlob.size === 0) {
         bar.hide();
         statusEl.textContent = `${formatBytes(msg.fileSize)} • Host returned a webpage instead of media`;
@@ -276,10 +284,39 @@ function downloadFileWithProgress(msg, btn, statusEl, bar, previewWrap) {
   xhr.send();
 }
 
-// Render file or voice-note bubble (called by app.js)
+// Render voice notes, inline images, and external file bubbles
 function renderFileMessageBubble(div, msg) {
-  const isVoice = msg.type === 'voice';
+  // Instant Firestore voice note
+  if (msg.dataUrl && msg.type === 'voice') {
+    const title = document.createElement('div');
+    title.style.fontWeight = '700';
+    title.textContent = '🎤 Voice Note';
+    div.appendChild(title);
 
+    const audio = document.createElement('audio');
+    audio.src = msg.dataUrl;
+    audio.controls = true;
+    audio.preload = 'auto';
+    audio.style.width = '100%';
+    audio.style.maxWidth = '260px';
+    audio.style.marginTop = '6px';
+    div.appendChild(audio);
+    return;
+  }
+
+  // Instant Firestore small image
+  if (msg.dataUrl && msg.type === 'image_inline') {
+    const img = document.createElement('img');
+    img.src = msg.dataUrl;
+    img.style.maxWidth = '100%';
+    img.style.borderRadius = '12px';
+    img.style.display = 'block';
+    div.appendChild(img);
+    return;
+  }
+
+  // External file (Litterbox)
+  const isVoice = msg.type === 'voice';
   const title = document.createElement('div');
   title.style.fontWeight = '700';
   title.style.wordBreak = 'break-all';
@@ -290,7 +327,7 @@ function renderFileMessageBubble(div, msg) {
   status.className = 'tiny';
   status.style.opacity = '0.85';
   status.style.marginTop = '4px';
-  status.textContent = `${formatBytes(msg.fileSize)} • ${isVoice ? 'Tap Download to play' : 'Ready to download'}`;
+  status.textContent = `${formatBytes(msg.fileSize)} • Ready to download`;
   div.appendChild(status);
 
   const previewWrap = document.createElement('div');
@@ -312,7 +349,6 @@ function renderFileMessageBubble(div, msg) {
   div.appendChild(btn);
 }
 
-// Make globally visible for app.js
 window.uploadFileAndSend = uploadFileAndSend;
 window.renderFileMessageBubble = renderFileMessageBubble;
 
