@@ -520,7 +520,7 @@ function appendMessage(msgId, msg) {
     div.appendChild(quote);
   }
 
-  if ((msg.type === 'file' || msg.type === 'voice') && typeof renderFileMessageBubble === 'function') {
+  if ((msg.type === 'file' || msg.type === 'voice' || msg.type === 'image_inline') && typeof renderFileMessageBubble === 'function') {
     renderFileMessageBubble(div, msg);
   } else {
     const textNode = document.createElement('span');
