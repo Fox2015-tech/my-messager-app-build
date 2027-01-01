@@ -657,3 +657,26 @@ input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer;
 .read-avatar:first-child {
   margin-left: 0;
 }
+/* ---- In-App Desktop Update Banner ---- */
+.update-banner {
+  position: fixed;
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  right: 18px;
+  z-index: 8500;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 16px;
+  border-radius: 18px;
+  max-width: calc(100vw - 36px);
+}
+.update-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.update-btn {
+  padding: 8px 14px;
+  font-size: 13px;
+  white-space: nowrap;
+}
