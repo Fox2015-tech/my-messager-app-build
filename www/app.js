@@ -24,6 +24,12 @@ let unsubscribeMessages = null;
 let firstLoad = true;
 let createMode = 'group';
 
+// Presence tracking
+let presenceTimer = null;
+let unsubPresence = null;
+let presenceCheckTimer = null;
+let lastFriendPresence = null;
+
 const splashScreen = document.getElementById('splash-screen');
 const loginScreen = document.getElementById('login-screen');
 const appShell = document.getElementById('app-shell');
@@ -83,6 +89,7 @@ function enterApp() {
   appShell.classList.remove('hidden');
 
   if (window.currentFcmToken) saveTokenToFirebase(window.currentFcmToken);
+  startPresenceHeartbeat();
   listenForChats();
 }
 
@@ -103,6 +110,64 @@ function saveTokenToFirebase(token) {
     fcmToken: token,
     updatedAt: firebase.firestore.FieldValue.serverTimestamp()
   }, { merge: true }).catch(() => {});
+}
+
+// --- Real Online/Offline Heartbeat Presence ---
+function updateMyPresence(isOnline) {
+  if (!db || !myUsername) return;
+  db.collection('users').doc(myUsername).set({
+    online: isOnline,
+    lastSeen: Date.now()
+  }, { merge: true }).catch(() => {});
+}
+
+function startPresenceHeartbeat() {
+  if (presenceTimer) clearInterval(presenceTimer);
+  updateMyPresence(document.visibilityState === 'visible');
+  presenceTimer = setInterval(() => {
+    if (document.visibilityState === 'visible') {
+      updateMyPresence(true);
+    }
+  }, 30000);
+}
+
+document.addEventListener('visibilitychange', () => {
+  updateMyPresence(document.visibilityState === 'visible');
+});
+window.addEventListener('pagehide', () => updateMyPresence(false));
+window.addEventListener('beforeunload', () => updateMyPresence(false));
+
+function renderFriendStatus() {
+  const subtitle = document.getElementById('chat-subtitle');
+  if (!subtitle || !activeChat || activeChat.type !== 'dm') return;
+
+  const data = lastFriendPresence;
+  const isFresh = data && data.lastSeen && (Date.now() - data.lastSeen < 60000);
+
+  if (data && data.online && isFresh) {
+    subtitle.textContent = 'Online';
+    subtitle.className = 'status-online';
+  } else {
+    subtitle.textContent = 'Offline';
+    subtitle.className = 'muted tiny';
+  }
+}
+
+function watchFriendStatus(friendUsername) {
+  if (unsubPresence) { unsubPresence(); unsubPresence = null; }
+  if (presenceCheckTimer) { clearInterval(presenceCheckTimer); presenceCheckTimer = null; }
+  lastFriendPresence = null;
+  renderFriendStatus();
+
+  if (!friendUsername || !db) return;
+
+  unsubPresence = db.collection('users').doc(friendUsername).onSnapshot((doc) => {
+    lastFriendPresence = doc.data() || null;
+    renderFriendStatus();
+  });
+
+  // Re-check freshness every 15s in case the friend's app closed unexpectedly
+  presenceCheckTimer = setInterval(renderFriendStatus, 15000);
 }
 
 // Listen to all DMs and Group Chats where I'm a member
@@ -147,13 +212,22 @@ function openChat(chat) {
   chatId = chat.id;
   firstLoad = true;
 
-  const title = chat.type === 'group'
-    ? chat.name
-    : (chat.members.find((m) => m !== myUsername) || 'DM');
+  const other = chat.type === 'dm'
+    ? (chat.members.find((m) => m !== myUsername) || 'DM')
+    : null;
+  const title = chat.type === 'group' ? chat.name : other;
+  const subtitle = document.getElementById('chat-subtitle');
 
   document.getElementById('chat-title').textContent = title;
-  document.getElementById('chat-subtitle').textContent =
-    chat.type === 'group' ? chat.members.join(', ') : 'Online';
+
+  if (chat.type === 'group') {
+    if (unsubPresence) { unsubPresence(); unsubPresence = null; }
+    if (presenceCheckTimer) { clearInterval(presenceCheckTimer); presenceCheckTimer = null; }
+    subtitle.textContent = chat.members.join(', ');
+    subtitle.className = 'muted tiny';
+  } else {
+    watchFriendStatus(other);
+  }
 
   appShell.classList.add('chat-open');
   chatMessages.innerHTML = '';
@@ -199,9 +273,13 @@ function appendMessage(msg) {
     div.appendChild(s);
   }
 
-  const textNode = document.createElement('span');
-  textNode.textContent = msg.text;
-  div.appendChild(textNode);
+  if (msg.type === 'file' && typeof renderFileMessageBubble === 'function') {
+    renderFileMessageBubble(div, msg);
+  } else {
+    const textNode = document.createElement('span');
+    textNode.textContent = msg.text;
+    div.appendChild(textNode);
+  }
 
   const time = document.createElement('span');
   time.className = 'msg-time';

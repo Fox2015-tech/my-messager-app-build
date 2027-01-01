@@ -1,626 +1,319 @@
-(function () {
-  "use strict";
+// Free public STUN servers for Wi-Fi-to-Wi-Fi calling
+const rtcConfig = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' }
+  ]
+};
 
-  // Replace Metered TURN placeholders with your credentials from https://www.metered.ca/
-  const ICE_SERVERS = [
-    { urls: "stun:stun.l.google.com:19302" },
-    { urls: "stun:stun1.l.google.com:19302" },
-    {
-      urls: "turn:a.relay.metered.ca:80",
-      username: "YOUR_METERED_USERNAME",
-      credential: "YOUR_METERED_CREDENTIAL",
-    },
-    {
-      urls: "turn:a.relay.metered.ca:443",
-      username: "YOUR_METERED_USERNAME",
-      credential: "YOUR_METERED_CREDENTIAL",
-    },
-    {
-      urls: "turns:a.relay.metered.ca:443?transport=tcp",
-      username: "YOUR_METERED_USERNAME",
-      credential: "YOUR_METERED_CREDENTIAL",
-    },
-  ];
+let peerConnection = null;
+let localStream = null;
+let remoteStream = null;
+let currentCallId = null;
+let pendingIncomingCall = null;
+let unsubscribeCalls = null;
+let unsubscribeCallDoc = null;
+let unsubscribeCandidates = null;
+let pendingCandidates = [];
+let callTimerInterval = null;
+let callSeconds = 0;
 
-  let state = {
-    db: null,
-    roomId: null,
-    userId: null,
-    userName: null,
-    onStateChange: null,
-    pc: null,
-    localStream: null,
-    remoteStream: null,
-    activeCallId: null,
-    currentCallType: "audio",
-    facingMode: "user",
-    micMuted: false,
-    camOff: false,
-    callDocUnsub: null,
-    activeCallUnsub: null,
-    candidatesUnsub: null,
-    timerInterval: null,
-    callStartedAt: null,
-    pendingOffer: null,
-    lastAlertedCallId: null,
+const callScreen = document.getElementById('call-screen');
+const remoteVideo = document.getElementById('remote-video');
+const localVideo = document.getElementById('local-video');
+const callStatusEl = document.getElementById('call-status');
+const callTimerEl = document.getElementById('call-timer');
+const incomingBanner = document.getElementById('incoming-call-banner');
+const incomingCallerName = document.getElementById('incoming-caller-name');
+const incomingCallType = document.getElementById('incoming-call-type');
+
+// Listen for incoming calls in the currently open chat
+function listenForIncomingCalls() {
+  if (unsubscribeCalls) unsubscribeCalls();
+  if (!chatId || !db) return;
+
+  unsubscribeCalls = db.collection('chats')
+    .doc(chatId)
+    .collection('calls')
+    .where('status', '==', 'ringing')
+    .onSnapshot((snapshot) => {
+      snapshot.docChanges().forEach((change) => {
+        if (change.type === 'added') {
+          const data = change.doc.data();
+          // Ignore our own outgoing call
+          if (data.caller === myUsername || currentCallId) return;
+
+          pendingIncomingCall = { id: change.doc.id, ...data };
+          incomingCallerName.textContent = data.callerName || data.caller || 'Friend';
+          incomingCallType.textContent = data.isVideo ? 'Incoming video call...' : 'Incoming voice call...';
+          incomingBanner.classList.remove('hidden');
+        }
+      });
+    });
+}
+
+async function setupMedia(isVideo) {
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({
+      audio: true,
+      video: isVideo ? { facingMode: 'user' } : false
+    });
+  } catch (err) {
+    console.warn('Could not open camera/mic, trying audio-only:', err);
+    if (isVideo) {
+      localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    } else {
+      throw err;
+    }
+  }
+
+  localVideo.srcObject = localStream;
+  localVideo.classList.toggle('hidden', !localStream.getVideoTracks().length);
+
+  remoteStream = new MediaStream();
+  remoteVideo.srcObject = remoteStream;
+}
+
+function createPeerConnection(callDocRef, localCandCol) {
+  peerConnection = new RTCPeerConnection(rtcConfig);
+  pendingCandidates = [];
+
+  // Push local camera/mic tracks to peer connection
+  localStream.getTracks().forEach((track) => {
+    peerConnection.addTrack(track, localStream);
+  });
+
+  // Receive remote tracks
+  peerConnection.ontrack = (event) => {
+    event.streams[0].getTracks().forEach((track) => {
+      remoteStream.addTrack(track);
+    });
   };
 
-  function getEl(id) {
-    return document.getElementById(id);
-  }
-
-  function hasPlaceholder(val) {
-    return typeof val !== "string" || !val.trim() || val.includes("YOUR_");
-  }
-
-  function getActiveIceServers() {
-    let skippedTurn = false;
-    const filtered = ICE_SERVERS.filter((server) => {
-      const urls = Array.isArray(server.urls) ? server.urls.join(",") : String(server.urls || "");
-      const isTurn = urls.startsWith("turn:") || urls.startsWith("turns:");
-      if (!isTurn) return true;
-      if (hasPlaceholder(server.username) || hasPlaceholder(server.credential)) {
-        skippedTurn = true;
-        return false;
-      }
-      return true;
-    });
-
-    if (skippedTurn) {
-      console.warn(
-        "[DuetWebRTC] Metered TURN placeholders detected; using STUN only until YOUR_METERED_USERNAME / YOUR_METERED_CREDENTIAL are filled in www/webrtc.js."
-      );
+  // Send ICE candidates to Firestore
+  peerConnection.onicecandidate = (event) => {
+    if (event.candidate) {
+      callDocRef.collection(localCandCol).add(event.candidate.toJSON()).catch(() => {});
     }
+  };
 
-    return filtered;
-  }
-
-  function getCallDocRef() {
-    if (!state.db || !state.roomId) return null;
-    return state.db.collection("rooms").doc(state.roomId).collection("calls").doc("active");
-  }
-
-  function notifyState(statusText) {
-    const label = getEl("call-state-label");
-    if (label && statusText) {
-      label.textContent = statusText;
+  // Update UI when connected or disconnected
+  peerConnection.onconnectionstatechange = () => {
+    const state = peerConnection.connectionState;
+    if (state === 'connected') {
+      callStatusEl.textContent = 'Connected';
+      startCallTimer();
+    } else if (state === 'failed' || state === 'disconnected' || state === 'closed') {
+      if (state === 'failed') callStatusEl.textContent = 'Connection failed (check Wi-Fi)';
     }
-    if (typeof state.onStateChange === "function") {
-      state.onStateChange(statusText);
-    }
-  }
+  };
+}
 
-  function startTimer() {
-    stopTimer();
-    state.callStartedAt = Date.now();
-    const timerEl = getEl("call-timer");
-    if (timerEl) timerEl.textContent = "00:00";
-
-    state.timerInterval = setInterval(() => {
-      const elapsedSec = Math.floor((Date.now() - state.callStartedAt) / 1000);
-      const mins = String(Math.floor(elapsedSec / 60)).padStart(2, "0");
-      const secs = String(elapsedSec % 60).padStart(2, "0");
-      if (timerEl) timerEl.textContent = `${mins}:${secs}`;
-    }, 1000);
-  }
-
-  function stopTimer() {
-    if (state.timerInterval) {
-      clearInterval(state.timerInterval);
-      state.timerInterval = null;
-    }
-    state.callStartedAt = null;
-    const timerEl = getEl("call-timer");
-    if (timerEl) timerEl.textContent = "00:00";
-  }
-
-  function showIncomingModal(callerName, callType) {
-    const modal = getEl("incoming-call-modal");
-    const nameEl = getEl("incoming-caller-name");
-    const typeEl = getEl("incoming-call-type");
-    const label = callType === "video" ? "Incoming Video Call" : "Incoming Voice Call";
-
-    if (nameEl) nameEl.textContent = callerName || "Partner";
-    if (typeEl) typeEl.textContent = label;
-    if (modal) modal.classList.remove("hidden");
-
-    if (window.DuetNotifications) {
-      window.DuetNotifications.showBanner(callerName || "Partner", label, 6000);
-    }
-  }
-
-  function hideIncomingModal() {
-    const modal = getEl("incoming-call-modal");
-    if (modal) modal.classList.add("hidden");
-  }
-
-  function showCallOverlay(peerName, callType, statusText) {
-    const overlay = getEl("call-overlay");
-    const peerEl = getEl("call-peer-name");
-    const camBtn = getEl("btn-toggle-cam");
-    const flipBtn = getEl("btn-flip-cam");
-    const micBtn = getEl("btn-toggle-mic");
-
-    if (peerEl) peerEl.textContent = peerName || "Partner";
-    if (overlay) {
-      overlay.classList.remove("hidden");
-      overlay.classList.toggle("is-video", callType === "video");
-    }
-    if (camBtn) {
-      camBtn.classList.toggle("hidden", callType !== "video");
-      camBtn.classList.remove("active-off");
-      camBtn.textContent = "Cam";
-    }
-    if (flipBtn) {
-      flipBtn.classList.toggle("hidden", callType !== "video");
-    }
-    if (micBtn) {
-      micBtn.classList.remove("active-off");
-      micBtn.textContent = "Mic";
-    }
-
-    notifyState(statusText || "Connecting...");
-  }
-
-  function hideCallOverlay() {
-    const overlay = getEl("call-overlay");
-    const localVideo = getEl("local-video");
-    const remoteVideo = getEl("remote-video");
-    if (overlay) {
-      overlay.classList.add("hidden");
-      overlay.classList.remove("is-video");
-    }
-    if (localVideo) localVideo.srcObject = null;
-    if (remoteVideo) remoteVideo.srcObject = null;
-  }
-
-  async function clearSubcollection(docRef, name) {
+async function flushQueuedCandidates() {
+  if (!peerConnection || !peerConnection.remoteDescription) return;
+  while (pendingCandidates.length > 0) {
+    const cand = pendingCandidates.shift();
     try {
-      const snap = await docRef.collection(name).get();
-      if (snap.empty) return;
-      const batch = state.db.batch();
-      snap.forEach((doc) => batch.delete(doc.ref));
-      await batch.commit();
+      await peerConnection.addIceCandidate(new RTCIceCandidate(cand));
     } catch (err) {
-      console.warn(`[DuetWebRTC] Failed to clear ${name}:`, err);
+      console.warn('Skipped ICE candidate:', err);
     }
   }
+}
 
-  function createPeerConnection() {
-    const pc = new RTCPeerConnection({ iceServers: getActiveIceServers() });
-    state.remoteStream = new MediaStream();
+// Start outgoing voice or video call
+async function startCall(isVideo) {
+  if (!chatId || !db || currentCallId) return;
 
-    const remoteVideo = getEl("remote-video");
-    if (remoteVideo) {
-      remoteVideo.srcObject = state.remoteStream;
-    }
-
-    pc.ontrack = (event) => {
-      event.streams.forEach((stream) => {
-        stream.getTracks().forEach((track) => {
-          if (!state.remoteStream.getTracks().some((t) => t.id === track.id)) {
-            state.remoteStream.addTrack(track);
-          }
-        });
-      });
-      if (remoteVideo && remoteVideo.paused) {
-        remoteVideo.play().catch(() => {});
-      }
-    };
-
-    pc.onconnectionstatechange = () => {
-      const cs = pc.connectionState;
-      if (cs === "connected") {
-        notifyState("Connected");
-        if (!state.timerInterval) startTimer();
-      } else if (cs === "connecting") {
-        notifyState("Connecting...");
-      } else if (cs === "disconnected") {
-        notifyState("Reconnecting...");
-      } else if (cs === "failed") {
-        notifyState("Connection failed");
-        endCall(false);
-      }
-    };
-
-    return pc;
+  try {
+    await setupMedia(isVideo);
+  } catch (err) {
+    alert('Allow Microphone/Camera permission to make a call.');
+    return;
   }
 
-  async function acquireMedia(callType) {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      throw new Error("Camera/microphone access is unavailable in this environment.");
-    }
-    const constraints =
-      callType === "video"
-        ? { audio: true, video: { facingMode: state.facingMode } }
-        : { audio: true, video: false };
+  callStatusEl.textContent = isVideo ? 'Video calling...' : 'Calling...';
+  callTimerEl.textContent = '00:00';
+  callScreen.classList.remove('hidden');
 
-    const stream = await navigator.mediaDevices.getUserMedia(constraints);
-    const localVideo = getEl("local-video");
-    if (localVideo && callType === "video") {
-      localVideo.srcObject = stream;
-    }
-    return stream;
-  }
+  const callDocRef = db.collection('chats').doc(chatId).collection('calls').doc();
+  currentCallId = callDocRef.id;
 
-  function cleanupCallSession() {
-    if (state.activeCallUnsub) {
-      state.activeCallUnsub();
-      state.activeCallUnsub = null;
-    }
-    if (state.candidatesUnsub) {
-      state.candidatesUnsub();
-      state.candidatesUnsub = null;
-    }
-    if (state.pc) {
-      try {
-        state.pc.onicecandidate = null;
-        state.pc.ontrack = null;
-        state.pc.onconnectionstatechange = null;
-        state.pc.close();
-      } catch (_err) {
-        // Ignore close errors.
-      }
-      state.pc = null;
-    }
-    if (state.localStream) {
-      state.localStream.getTracks().forEach((track) => track.stop());
-      state.localStream = null;
-    }
-    if (state.remoteStream) {
-      state.remoteStream.getTracks().forEach((track) => track.stop());
-      state.remoteStream = null;
-    }
-    state.activeCallId = null;
-    state.pendingOffer = null;
-    state.micMuted = false;
-    state.camOff = false;
-    stopTimer();
-    hideIncomingModal();
-    hideCallOverlay();
-  }
+  createPeerConnection(callDocRef, 'callerCandidates');
 
-  function init({ db, roomId, userId, userName, onStateChange }) {
-    destroy();
+  const offer = await peerConnection.createOffer();
+  await peerConnection.setLocalDescription(offer);
 
-    state.db = db;
-    state.roomId = roomId;
-    state.userId = userId;
-    state.userName = userName;
-    state.onStateChange = onStateChange || null;
+  await callDocRef.set({
+    caller: myUsername,
+    callerName: myDisplayName || myUsername,
+    isVideo,
+    status: 'ringing',
+    offer: { type: offer.type, sdp: offer.sdp },
+    createdAt: firebase.firestore.FieldValue.serverTimestamp()
+  });
 
-    const callDocRef = getCallDocRef();
-    if (!callDocRef) return;
+  // Listen for answer or hangup
+  unsubscribeCallDoc = callDocRef.onSnapshot(async (snap) => {
+    const data = snap.data();
+    if (!data) return;
 
-    state.callDocUnsub = callDocRef.onSnapshot(
-      (snapshot) => {
-        if (!snapshot.exists) {
-          if (state.pendingOffer) {
-            state.pendingOffer = null;
-            hideIncomingModal();
-          }
-          return;
-        }
-
-        const data = snapshot.data();
-        if (!data) return;
-
-        // Handle incoming ringing call from partner
-        if (
-          data.status === "ringing" &&
-          data.callerId &&
-          data.callerId !== state.userId &&
-          data.offer
-        ) {
-          const isFresh =
-            !data.createdAtMs || Date.now() - data.createdAtMs < 2 * 60 * 1000;
-          if (!isFresh) return;
-
-          if (!state.pc && data.callId !== state.lastAlertedCallId) {
-            state.lastAlertedCallId = data.callId;
-            state.pendingOffer = data;
-            showIncomingModal(data.callerName, data.callType || "audio");
-          }
-          return;
-        }
-
-        // If call ended or was declined while ringing/active
-        if (data.status === "ended" || data.status === "declined") {
-          if (state.pendingOffer && state.pendingOffer.callId === data.callId) {
-            state.pendingOffer = null;
-            hideIncomingModal();
-          }
-          if (state.activeCallId && state.activeCallId === data.callId) {
-            cleanupCallSession();
-            notifyState(data.status === "declined" ? "Call declined" : "Call ended");
-          }
-        }
-      },
-      (err) => {
-        console.warn("[DuetWebRTC] Call listener error:", err);
-      }
-    );
-  }
-
-  async function startCall(callType = "audio") {
-    const callDocRef = getCallDocRef();
-    if (!callDocRef) {
-      throw new Error("Connect Firebase first to place calls.");
-    }
-    if (state.pc) {
+    if (data.status === 'ended' || data.status === 'declined') {
+      cleanupCall(false);
       return;
     }
 
-    state.currentCallType = callType;
-    const callId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    state.activeCallId = callId;
-    state.lastAlertedCallId = callId;
-
-    try {
-      state.localStream = await acquireMedia(callType);
-      showCallOverlay("Calling...", callType, "Ringing...");
-
-      await Promise.all([
-        clearSubcollection(callDocRef, "callerCandidates"),
-        clearSubcollection(callDocRef, "calleeCandidates"),
-      ]);
-
-      state.pc = createPeerConnection();
-      state.localStream.getTracks().forEach((track) => {
-        state.pc.addTrack(track, state.localStream);
-      });
-
-      const callerCandidatesRef = callDocRef.collection("callerCandidates");
-      const calleeCandidatesRef = callDocRef.collection("calleeCandidates");
-
-      state.pc.onicecandidate = (event) => {
-        if (event.candidate) {
-          callerCandidatesRef.add(event.candidate.toJSON()).catch(() => {});
-        }
-      };
-
-      const offer = await state.pc.createOffer();
-      await state.pc.setLocalDescription(offer);
-
-      await callDocRef.set({
-        callId,
-        status: "ringing",
-        callType,
-        callerId: state.userId,
-        callerName: state.userName || "Partner",
-        offer: { type: offer.type, sdp: offer.sdp },
-        answer: null,
-        createdAtMs: Date.now(),
-        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-      });
-
-      state.activeCallUnsub = callDocRef.onSnapshot(async (snap) => {
-        const data = snap.data();
-        if (!data || data.callId !== callId) return;
-
-        if (data.calleeName) {
-          const peerEl = getEl("call-peer-name");
-          if (peerEl) peerEl.textContent = data.calleeName;
-        }
-
-        if (state.pc && !state.pc.currentRemoteDescription && data.answer) {
-          try {
-            await state.pc.setRemoteDescription(new RTCSessionDescription(data.answer));
-            notifyState("Connected");
-            if (!state.timerInterval) startTimer();
-          } catch (err) {
-            console.warn("[DuetWebRTC] Failed to set remote answer:", err);
-          }
-        }
-      });
-
-      state.candidatesUnsub = calleeCandidatesRef.onSnapshot((snap) => {
-        snap.docChanges().forEach(async (change) => {
-          if (change.type === "added" && state.pc && state.pc.remoteDescription) {
-            try {
-              await state.pc.addIceCandidate(new RTCIceCandidate(change.doc.data()));
-            } catch (err) {
-              console.warn("[DuetWebRTC] Error adding callee ICE candidate:", err);
-            }
-          }
-        });
-      });
-    } catch (err) {
-      cleanupCallSession();
-      throw err;
+    if (data.answer && !peerConnection.currentRemoteDescription) {
+      await peerConnection.setRemoteDescription(new RTCSessionDescription(data.answer));
+      await flushQueuedCandidates();
     }
-  }
+  });
 
-  async function acceptIncomingCall() {
-    const callDocRef = getCallDocRef();
-    const offerData = state.pendingOffer;
-    if (!callDocRef || !offerData) return;
-
-    hideIncomingModal();
-    state.pendingOffer = null;
-    state.activeCallId = offerData.callId;
-    state.currentCallType = offerData.callType || "audio";
-
-    try {
-      state.localStream = await acquireMedia(state.currentCallType);
-      showCallOverlay(offerData.callerName || "Partner", state.currentCallType, "Connecting...");
-
-      state.pc = createPeerConnection();
-      state.localStream.getTracks().forEach((track) => {
-        state.pc.addTrack(track, state.localStream);
-      });
-
-      const callerCandidatesRef = callDocRef.collection("callerCandidates");
-      const calleeCandidatesRef = callDocRef.collection("calleeCandidates");
-
-      state.pc.onicecandidate = (event) => {
-        if (event.candidate) {
-          calleeCandidatesRef.add(event.candidate.toJSON()).catch(() => {});
+  // Listen for callee ICE candidates
+  unsubscribeCandidates = callDocRef.collection('calleeCandidates').onSnapshot((snap) => {
+    snap.docChanges().forEach((change) => {
+      if (change.type === 'added') {
+        const cand = change.doc.data();
+        if (peerConnection.remoteDescription) {
+          peerConnection.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+        } else {
+          pendingCandidates.push(cand);
         }
-      };
-
-      await state.pc.setRemoteDescription(new RTCSessionDescription(offerData.offer));
-      const answer = await state.pc.createAnswer();
-      await state.pc.setLocalDescription(answer);
-
-      await callDocRef.set(
-        {
-          status: "active",
-          calleeId: state.userId,
-          calleeName: state.userName || "Partner",
-          answer: { type: answer.type, sdp: answer.sdp },
-          updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
-
-      state.candidatesUnsub = callerCandidatesRef.onSnapshot((snap) => {
-        snap.docChanges().forEach(async (change) => {
-          if (change.type === "added" && state.pc && state.pc.remoteDescription) {
-            try {
-              await state.pc.addIceCandidate(new RTCIceCandidate(change.doc.data()));
-            } catch (err) {
-              console.warn("[DuetWebRTC] Error adding caller ICE candidate:", err);
-            }
-          }
-        });
-      });
-
-      notifyState("Connected");
-      if (!state.timerInterval) startTimer();
-    } catch (err) {
-      cleanupCallSession();
-      throw err;
-    }
-  }
-
-  async function declineIncomingCall() {
-    const callDocRef = getCallDocRef();
-    const offerData = state.pendingOffer;
-    hideIncomingModal();
-    state.pendingOffer = null;
-
-    if (callDocRef && offerData) {
-      try {
-        await callDocRef.set(
-          {
-            status: "declined",
-            updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-          },
-          { merge: true }
-        );
-      } catch (_err) {
-        // Ignore decline write errors.
       }
-    }
-  }
-
-  async function endCall(updateRemote = true) {
-    const callDocRef = getCallDocRef();
-    const callId = state.activeCallId;
-    cleanupCallSession();
-
-    if (updateRemote && callDocRef && callId) {
-      try {
-        await callDocRef.set(
-          {
-            callId,
-            status: "ended",
-            updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-          },
-          { merge: true }
-        );
-      } catch (_err) {
-        // Ignore end write errors.
-      }
-    }
-  }
-
-  function toggleMute() {
-    if (!state.localStream) return false;
-    state.micMuted = !state.micMuted;
-    state.localStream.getAudioTracks().forEach((track) => {
-      track.enabled = !state.micMuted;
     });
-    const btn = getEl("btn-toggle-mic");
-    if (btn) {
-      btn.classList.toggle("active-off", state.micMuted);
-      btn.textContent = state.micMuted ? "Muted" : "Mic";
-    }
-    return state.micMuted;
+  });
+}
+
+// Answer incoming call
+async function answerCall() {
+  if (!pendingIncomingCall || !chatId) return;
+  const callData = pendingIncomingCall;
+  pendingIncomingCall = null;
+  incomingBanner.classList.add('hidden');
+
+  try {
+    await setupMedia(callData.isVideo);
+  } catch (err) {
+    alert('Allow Microphone/Camera permission to answer.');
+    await declineCall(callData.id);
+    return;
   }
 
-  function toggleCamera() {
-    if (!state.localStream) return false;
-    state.camOff = !state.camOff;
-    state.localStream.getVideoTracks().forEach((track) => {
-      track.enabled = !state.camOff;
+  callStatusEl.textContent = 'Connecting...';
+  callTimerEl.textContent = '00:00';
+  callScreen.classList.remove('hidden');
+
+  const callDocRef = db.collection('chats').doc(chatId).collection('calls').doc(callData.id);
+  currentCallId = callData.id;
+
+  createPeerConnection(callDocRef, 'calleeCandidates');
+
+  await peerConnection.setRemoteDescription(new RTCSessionDescription(callData.offer));
+  const answer = await peerConnection.createAnswer();
+  await peerConnection.setLocalDescription(answer);
+
+  await callDocRef.update({
+    answer: { type: answer.type, sdp: answer.sdp },
+    status: 'active'
+  });
+
+  await flushQueuedCandidates();
+
+  // Listen for caller hangup
+  unsubscribeCallDoc = callDocRef.onSnapshot((snap) => {
+    const data = snap.data();
+    if (data && (data.status === 'ended' || data.status === 'declined')) {
+      cleanupCall(false);
+    }
+  });
+
+  // Listen for caller ICE candidates
+  unsubscribeCandidates = callDocRef.collection('callerCandidates').onSnapshot((snap) => {
+    snap.docChanges().forEach((change) => {
+      if (change.type === 'added') {
+        const cand = change.doc.data();
+        if (peerConnection.remoteDescription) {
+          peerConnection.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+        } else {
+          pendingCandidates.push(cand);
+        }
+      }
     });
-    const btn = getEl("btn-toggle-cam");
-    if (btn) {
-      btn.classList.toggle("active-off", state.camOff);
-      btn.textContent = state.camOff ? "Cam Off" : "Cam";
-    }
-    return state.camOff;
+  });
+}
+
+async function declineCall(callIdOverride) {
+  const id = callIdOverride || pendingIncomingCall?.id;
+  pendingIncomingCall = null;
+  incomingBanner.classList.add('hidden');
+  if (id && chatId) {
+    await db.collection('chats').doc(chatId).collection('calls').doc(id).update({
+      status: 'declined'
+    }).catch(() => {});
+  }
+}
+
+async function hangUp() {
+  cleanupCall(true);
+}
+
+function cleanupCall(notifyRemote) {
+  if (notifyRemote && currentCallId && chatId) {
+    db.collection('chats').doc(chatId).collection('calls').doc(currentCallId).update({
+      status: 'ended'
+    }).catch(() => {});
   }
 
-  async function flipCamera() {
-    if (!state.localStream || !state.pc || state.currentCallType !== "video") return;
-    const nextFacing = state.facingMode === "user" ? "environment" : "user";
+  if (unsubscribeCallDoc) { unsubscribeCallDoc(); unsubscribeCallDoc = null; }
+  if (unsubscribeCandidates) { unsubscribeCandidates(); unsubscribeCandidates = null; }
+  if (peerConnection) { peerConnection.close(); peerConnection = null; }
+  if (localStream) { localStream.getTracks().forEach((t) => t.stop()); localStream = null; }
 
-    try {
-      const newStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: nextFacing },
-        audio: false,
-      });
-      const newVideoTrack = newStream.getVideoTracks()[0];
-      if (!newVideoTrack) return;
+  remoteVideo.srcObject = null;
+  localVideo.srcObject = null;
+  currentCallId = null;
+  pendingCandidates = [];
+  stopCallTimer();
+  callScreen.classList.add('hidden');
+  incomingBanner.classList.add('hidden');
+}
 
-      const sender = state.pc
-        .getSenders()
-        .find((s) => s.track && s.track.kind === "video");
-      if (sender) {
-        await sender.replaceTrack(newVideoTrack);
-      }
+function startCallTimer() {
+  if (callTimerInterval) return;
+  callSeconds = 0;
+  callTimerInterval = setInterval(() => {
+    callSeconds += 1;
+    const m = String(Math.floor(callSeconds / 60)).padStart(2, '0');
+    const s = String(callSeconds % 60).padStart(2, '0');
+    callTimerEl.textContent = `${m}:${s}`;
+  }, 1000);
+}
 
-      state.localStream.getVideoTracks().forEach((track) => {
-        track.stop();
-        state.localStream.removeTrack(track);
-      });
-      state.localStream.addTrack(newVideoTrack);
-      newVideoTrack.enabled = !state.camOff;
-
-      const localVideo = getEl("local-video");
-      if (localVideo) {
-        localVideo.srcObject = state.localStream;
-        localVideo.style.transform = nextFacing === "user" ? "scaleX(-1)" : "none";
-      }
-      state.facingMode = nextFacing;
-    } catch (err) {
-      console.warn("[DuetWebRTC] Flip camera failed:", err);
-    }
+function stopCallTimer() {
+  if (callTimerInterval) {
+    clearInterval(callTimerInterval);
+    callTimerInterval = null;
   }
+}
 
-  function destroy() {
-    if (state.callDocUnsub) {
-      state.callDocUnsub();
-      state.callDocUnsub = null;
-    }
-    cleanupCallSession();
-    state.db = null;
-    state.roomId = null;
-  }
+// Button listeners
+document.getElementById('btn-voice-call')?.addEventListener('click', () => startCall(false));
+document.getElementById('btn-video-call')?.addEventListener('click', () => startCall(true));
+document.getElementById('btn-answer-call')?.addEventListener('click', answerCall);
+document.getElementById('btn-decline-call')?.addEventListener('click', () => declineCall());
+document.getElementById('btn-hangup')?.addEventListener('click', hangUp);
 
-  window.DuetWebRTC = {
-    ICE_SERVERS,
-    init,
-    startCall,
-    acceptIncomingCall,
-    declineIncomingCall,
-    endCall,
-    toggleMute,
-    toggleCamera,
-    flipCamera,
-    destroy,
-  };
-})();
+document.getElementById('btn-toggle-mic')?.addEventListener('click', (e) => {
+  const track = localStream?.getAudioTracks()[0];
+  if (!track) return;
+  track.enabled = !track.enabled;
+  e.target.textContent = track.enabled ? 'Mute' : 'Unmute';
+});
+
+document.getElementById('btn-toggle-cam')?.addEventListener('click', (e) => {
+  const track = localStream?.getVideoTracks()[0];
+  if (!track) return;
+  track.enabled = !track.enabled;
+  e.target.textContent = track.enabled ? 'Cam Off' : 'Cam On';
+});
