@@ -33,6 +33,9 @@ let lastFriendPresence = null;
 let typingStopTimer = null;
 let activeTypers = [];
 
+// Cached member profiles for read-receipt names & mini avatars
+const userProfiles = {};
+
 // Quote-reply state
 let pendingReply = null;
 
@@ -204,6 +207,42 @@ function saveTokenToFirebase(token) {
   }, { merge: true }).catch(() => {});
 }
 
+// Fetch and cache member avatars & display names for read receipts
+async function loadMemberProfiles(members) {
+  if (!Array.isArray(members) || !db) return;
+  await Promise.all(members.map(async (username) => {
+    if (!username || username === myUsername) return;
+    try {
+      const doc = await db.collection('users').doc(username).get();
+      if (doc.exists) {
+        const data = doc.data();
+        userProfiles[username] = {
+          displayName: data.displayName || username,
+          avatar: data.avatar || 'assets/icon.jpg'
+        };
+      } else {
+        userProfiles[username] = {
+          displayName: username,
+          avatar: 'assets/icon.jpg'
+        };
+      }
+    } catch {
+      userProfiles[username] = {
+        displayName: username,
+        avatar: 'assets/icon.jpg'
+      };
+    }
+  }));
+
+  // Refresh any already-rendered read receipts once profiles finish loading
+  document.querySelectorAll('[data-msg-id][data-seen-by]').forEach((el) => {
+    try {
+      const seenBy = JSON.parse(el.dataset.seenBy || '[]');
+      updateReadReceiptUI(el.dataset.msgId, seenBy);
+    } catch {}
+  });
+}
+
 // ---- Real Online/Offline Heartbeat Presence + Typing Status ----
 function updateMyPresence(isOnline) {
   if (!db || !myUsername) return;
@@ -284,10 +323,75 @@ function watchFriendStatus(friendUsername) {
 
   unsubPresence = db.collection('users').doc(friendUsername).onSnapshot((doc) => {
     lastFriendPresence = doc.data() || null;
+    if (lastFriendPresence) {
+      userProfiles[friendUsername] = {
+        displayName: lastFriendPresence.displayName || friendUsername,
+        avatar: lastFriendPresence.avatar || 'assets/icon.jpg'
+      };
+    }
     renderChatSubtitle();
   });
 
   presenceCheckTimer = setInterval(renderChatSubtitle, 15000);
+}
+
+// ---- Read Receipts Helpers ----
+function markMessageAsSeen(msgId, msg) {
+  if (!chatId || !msgId || !myUsername || !db) return;
+  if (msg.sender === myUsername) return;
+  if (document.visibilityState !== 'visible') return;
+
+  const seenBy = Array.isArray(msg.seenBy) ? msg.seenBy : [];
+  if (seenBy.includes(myUsername)) return;
+
+  db.collection('chats')
+    .doc(chatId)
+    .collection('messages')
+    .doc(msgId)
+    .update({
+      seenBy: firebase.firestore.FieldValue.arrayUnion(myUsername)
+    })
+    .catch(() => {});
+}
+
+function renderReadReceiptContainer(container, seenBy, sender) {
+  container.innerHTML = '';
+  const readers = (Array.isArray(seenBy) ? seenBy : []).filter(
+    (u) => u && u !== myUsername && u !== sender
+  );
+  if (readers.length === 0) return;
+
+  if (readers.length === 1) {
+    const reader = readers[0];
+    const profile = userProfiles[reader] || { displayName: reader };
+    const span = document.createElement('span');
+    span.className = 'read-by-text';
+    span.textContent = `Read by ${profile.displayName || reader}`;
+    container.appendChild(span);
+  } else {
+    const row = document.createElement('div');
+    row.className = 'read-avatar-row';
+    readers.forEach((reader) => {
+      const profile = userProfiles[reader] || { displayName: reader, avatar: 'assets/icon.jpg' };
+      const img = document.createElement('img');
+      img.className = 'read-avatar';
+      img.src = profile.avatar || 'assets/icon.jpg';
+      img.alt = profile.displayName || reader;
+      img.title = `Read by ${profile.displayName || reader}`;
+      row.appendChild(img);
+    });
+    container.appendChild(row);
+  }
+}
+
+function updateReadReceiptUI(msgId, seenBy) {
+  const wrap = document.querySelector(`[data-msg-id="${msgId}"]`);
+  if (!wrap) return;
+  wrap.dataset.seenBy = JSON.stringify(seenBy || []);
+  const el = wrap.querySelector('.msg-read-receipt');
+  if (el && wrap.dataset.isMe === 'true') {
+    renderReadReceiptContainer(el, seenBy, myUsername);
+  }
 }
 
 // ---- Chats & Messages ----
@@ -342,6 +446,9 @@ function openChat(chat) {
   const title = chat.type === 'group' ? chat.name : other;
   document.getElementById('chat-title').textContent = title;
 
+  // Load avatars/names for all members so read receipts render properly
+  loadMemberProfiles(chat.members || []);
+
   if (chat.type === 'group') {
     if (unsubPresence) { unsubPresence(); unsubPresence = null; }
     if (presenceCheckTimer) { clearInterval(presenceCheckTimer); presenceCheckTimer = null; }
@@ -376,12 +483,14 @@ function openChat(chat) {
         if (change.type === 'added') {
           const msg = change.doc.data();
           appendMessage(change.doc.id, msg);
+          markMessageAsSeen(change.doc.id, msg);
           if (!firstLoad && msg.sender !== myUsername) {
             showXboxToast(msg.senderName || msg.sender, msg.text || 'Sent an attachment');
           }
         } else if (change.type === 'modified') {
           const msg = change.doc.data();
           updateMessageReactionsUI(change.doc.id, msg.reactions || {});
+          updateReadReceiptUI(change.doc.id, msg.seenBy || []);
         }
       });
       firstLoad = false;
@@ -467,6 +576,8 @@ function appendMessage(msgId, msg) {
   const isMe = msg.sender === myUsername;
   div.className = `message ${isMe ? 'sent' : 'received'}`;
   div.dataset.msgId = msgId;
+  div.dataset.isMe = isMe ? 'true' : 'false';
+  div.dataset.seenBy = JSON.stringify(msg.seenBy || []);
 
   // Hover / tap action bar (Reply + quick reactions)
   const actions = document.createElement('div');
@@ -539,6 +650,14 @@ function appendMessage(msgId, msg) {
   time.textContent = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   div.appendChild(time);
 
+  // Read receipt row (only shown on your own sent messages)
+  if (isMe) {
+    const readWrap = document.createElement('div');
+    readWrap.className = 'msg-read-receipt';
+    renderReadReceiptContainer(readWrap, msg.seenBy || [], msg.sender);
+    div.appendChild(readWrap);
+  }
+
   chatMessages.appendChild(div);
 }
 
@@ -553,6 +672,7 @@ async function sendMessage() {
     senderName: myDisplayName || myUsername,
     text,
     reactions: {},
+    seenBy: [],
     createdAt: firebase.firestore.FieldValue.serverTimestamp()
   };
 
@@ -595,7 +715,10 @@ async function startVoiceRecording() {
     recordCancelled = false;
     recordSeconds = 0;
 
-    mediaRecorder = new MediaRecorder(stream);
+    const mimeOption = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+      ? { mimeType: 'audio/webm;codecs=opus' }
+      : undefined;
+    mediaRecorder = new MediaRecorder(stream, mimeOption);
     mediaRecorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) audioChunks.push(e.data);
     };
@@ -643,7 +766,6 @@ if (voiceBtn) {
     startVoiceRecording();
   });
   voiceBtn.addEventListener('pointerup', () => stopVoiceRecording(false));
-  voiceBtn.addEventListener('pointerleave', () => stopVoiceRecording(false));
   voiceBtn.addEventListener('pointercancel', () => stopVoiceRecording(true));
 }
 document.getElementById('btn-cancel-voice')?.addEventListener('click', () => stopVoiceRecording(true));
