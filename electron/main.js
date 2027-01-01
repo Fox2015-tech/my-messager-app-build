@@ -26,7 +26,18 @@ function createWindow() {
   });
 }
 
-// 1. Request Microphone & Camera permissions explicitly on macOS
+// Helper to replace or add response headers case-insensitively
+function upsertHeader(headers, name, value) {
+  const lower = name.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === lower) {
+      delete headers[key];
+    }
+  }
+  headers[name] = Array.isArray(value) ? value : [value];
+}
+
+// Request Microphone & Camera permissions explicitly on macOS
 async function requestMacMediaPermissions() {
   if (process.platform !== 'darwin') return;
 
@@ -46,19 +57,43 @@ async function requestMacMediaPermissions() {
 }
 
 app.whenReady().then(async () => {
-  // 2. Allow Camera, Microphone, and Notifications inside Electron (Windows & macOS)
+  // 1. Allow Camera, Microphone, and Notifications inside Electron (Windows & macOS)
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
     const allowed = ['media', 'notifications'];
     callback(allowed.includes(permission));
   });
 
-  // Also approve permission checks for media/notifications
   if (session.defaultSession.setPermissionCheckHandler) {
     session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
       const allowed = ['media', 'notifications'];
       return allowed.includes(permission);
     });
   }
+
+  // 2. Patch CORS headers for Litterbox & tmpfiles.org uploads/downloads inside Electron
+  session.defaultSession.webRequest.onHeadersReceived(
+    {
+      urls: [
+        'https://litterbox.catbox.moe/*',
+        'https://*.catbox.moe/*',
+        'https://tmpfiles.org/*'
+      ]
+    },
+    (details, callback) => {
+      const responseHeaders = { ...(details.responseHeaders || {}) };
+      upsertHeader(responseHeaders, 'Access-Control-Allow-Origin', '*');
+      upsertHeader(responseHeaders, 'Access-Control-Allow-Headers', '*');
+      upsertHeader(responseHeaders, 'Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+
+      // Ensure CORS preflight OPTIONS requests succeed cleanly
+      if (details.method === 'OPTIONS') {
+        callback({ responseHeaders, statusLine: 'HTTP/1.1 200 OK' });
+        return;
+      }
+
+      callback({ responseHeaders });
+    }
+  );
 
   // Ask macOS up front so the system popup appears cleanly
   await requestMacMediaPermissions();
