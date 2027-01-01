@@ -30,7 +30,14 @@
       "target": "nsis"
     },
     "mac": {
-      "target": "dmg"
+      "target": "dmg",
+      "hardenedRuntime": true,
+      "entitlements": "electron/entitlements.mac.plist",
+      "entitlementsInherit": "electron/entitlements.mac.plist",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Duet needs microphone access for voice and video calls.",
+        "NSCameraUsageDescription": "Duet needs camera access for video calls."
+      }
     }
   }
 }
