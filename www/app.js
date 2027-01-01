@@ -899,3 +899,52 @@ document.getElementById('btn-save-settings').addEventListener('click', async () 
   await saveProfileToFirebase();
   document.getElementById('settings-modal').classList.add('hidden');
 });
+// ---- In-App Desktop Auto-Updater (Electron only) ----
+if (window.duetUpdater) {
+  const banner = document.getElementById('update-banner');
+  const titleEl = document.getElementById('update-banner-title');
+  const subEl = document.getElementById('update-banner-sub');
+  const btn = document.getElementById('btn-install-update');
+
+  let updateState = 'idle';
+
+  window.duetUpdater.onStatus((info) => {
+    if (!banner || !titleEl || !subEl || !btn) return;
+    updateState = info.state;
+
+    if (info.state === 'available') {
+      titleEl.textContent = `Duet v${info.version} is available!`;
+      subEl.textContent = 'Click to download, install & relaunch automatically.';
+      btn.disabled = false;
+      btn.textContent = 'Update & Restart';
+      banner.classList.remove('hidden');
+    } else if (info.state === 'downloading') {
+      titleEl.textContent = `Downloading update... ${info.percent || 0}%`;
+      subEl.textContent = 'Duet will close, update & reopen when finished.';
+      btn.disabled = true;
+      btn.textContent = `${info.percent || 0}%`;
+      banner.classList.remove('hidden');
+    } else if (info.state === 'downloaded') {
+      titleEl.textContent = `Ready to install v${info.version || ''}`;
+      subEl.textContent = 'Restarting Duet now...';
+      btn.disabled = false;
+      btn.textContent = 'Restart Now';
+      banner.classList.remove('hidden');
+    } else if (info.state === 'error') {
+      titleEl.textContent = 'Update failed';
+      subEl.textContent = info.message || 'Please try again later.';
+      btn.disabled = false;
+      btn.textContent = 'Retry';
+    }
+  });
+
+  btn?.addEventListener('click', () => {
+    if (updateState === 'downloaded') {
+      window.duetUpdater.quitAndInstall();
+    } else {
+      btn.disabled = true;
+      btn.textContent = 'Starting...';
+      window.duetUpdater.downloadAndInstall();
+    }
+  });
+}
