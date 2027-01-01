@@ -1,21 +1,14 @@
-// Free no-login cloud file transfer using tmpfiles.org (up to 100 MB, 48-hour expiry)
+// Free no-login temporary file transfer using Litterbox (up to 1 GB, 72-hour expiry)
 // Works even when the receiver's app is closed.
 
-const FILE_EXPIRE_SECONDS = 172800; // 48 hours (max allowed)
-const MAX_FILE_BYTES = 100 * 1024 * 1024; // 100 MB
+const MAX_FILE_BYTES = 1024 * 1024 * 1024; // 1 GB
+const LITTERBOX_EXPIRE = '72h'; // 1h, 12h, 24h, or 72h
 
 function formatBytes(bytes) {
   if (!bytes || bytes < 1024) return `${bytes || 0} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
-// Convert https://tmpfiles.org/{id}/{name} -> direct download link https://tmpfiles.org/dl/{id}/{name}
-function toDirectDownloadUrl(pageUrl) {
-  if (!pageUrl) return '';
-  if (pageUrl.includes('tmpfiles.org/dl/')) return pageUrl;
-  return pageUrl.replace('tmpfiles.org/', 'tmpfiles.org/dl/');
 }
 
 // Reusable progress bar element inside a chat bubble
@@ -46,14 +39,14 @@ function createProgressBar() {
   };
 }
 
-// Upload any file to tmpfiles.org with live progress bar
+// Upload any file to Litterbox (up to 1 GB) with live progress bar
 function uploadFileAndSend(file) {
   if (!chatId || !db || !myUsername) {
     alert('Open a chat first before sending a file.');
     return;
   }
   if (file.size > MAX_FILE_BYTES) {
-    alert('File is over 100 MB (free host limit). Try a smaller file or compress it.');
+    alert('File is over 1 GB (free host limit). Try compressing it or splitting it first.');
     return;
   }
 
@@ -81,11 +74,12 @@ function uploadFileAndSend(file) {
   chatMessages.scrollTop = chatMessages.scrollHeight;
 
   const formData = new FormData();
-  formData.append('file', file);
-  formData.append('expire', String(FILE_EXPIRE_SECONDS));
+  formData.append('reqtype', 'fileupload');
+  formData.append('time', LITTERBOX_EXPIRE);
+  formData.append('fileToUpload', file);
 
   const xhr = new XMLHttpRequest();
-  xhr.open('POST', 'https://tmpfiles.org/api/v1/upload', true);
+  xhr.open('POST', 'https://litterbox.catbox.moe/resources/internals/api.php', true);
 
   xhr.upload.onprogress = (e) => {
     if (e.lengthComputable) {
@@ -96,44 +90,37 @@ function uploadFileAndSend(file) {
   };
 
   xhr.onload = async () => {
-    try {
-      const res = JSON.parse(xhr.responseText);
-      if (xhr.status >= 200 && xhr.status < 300 && res?.status === 'success' && res?.data?.url) {
-        const pageUrl = res.data.url;
-        const directUrl = toDirectDownloadUrl(pageUrl);
-        div.remove(); // Replaced automatically by the real Firestore message bubble
+    const fileUrl = (xhr.responseText || '').trim();
+    if (xhr.status >= 200 && xhr.status < 300 && fileUrl.startsWith('http')) {
+      div.remove(); // Replaced by the real Firestore message bubble
 
-        await db.collection('chats').doc(chatId).collection('messages').add({
-          sender: myUsername,
-          senderName: myDisplayName || myUsername,
-          type: 'file',
-          text: `Sent a file: ${file.name}`,
-          fileName: file.name,
-          fileSize: file.size,
-          fileType: file.type || 'application/octet-stream',
-          fileUrl: directUrl,
-          pageUrl: pageUrl,
-          createdAt: firebase.firestore.FieldValue.serverTimestamp()
-        });
-      } else {
-        bar.hide();
-        status.textContent = `${formatBytes(file.size)} • Upload failed (try again)`;
-      }
-    } catch (err) {
+      await db.collection('chats').doc(chatId).collection('messages').add({
+        sender: myUsername,
+        senderName: myDisplayName || myUsername,
+        type: 'file',
+        text: `Sent a file: ${file.name}`,
+        fileName: file.name,
+        fileSize: file.size,
+        fileType: file.type || 'application/octet-stream',
+        fileUrl: fileUrl,
+        pageUrl: fileUrl,
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+    } else {
       bar.hide();
-      status.textContent = `${formatBytes(file.size)} • Upload error`;
+      status.textContent = `${formatBytes(file.size)} • Upload failed (try again)`;
     }
   };
 
   xhr.onerror = () => {
     bar.hide();
-    status.textContent = `${formatBytes(file.size)} • Network error while uploading`;
+    status.textContent = `${formatBytes(file.size)} • Blocked by CORS or network error`;
   };
 
   xhr.send(formData);
 }
 
-// Download a file inside Duet with a progress bar (no login, hidden transfer)
+// Download a file inside Duet with a progress bar (no login)
 function downloadFileWithProgress(msg, btn, statusEl, bar, previewWrap) {
   btn.disabled = true;
   btn.textContent = 'Downloading...';
@@ -196,13 +183,13 @@ function downloadFileWithProgress(msg, btn, statusEl, bar, previewWrap) {
       btn.disabled = false;
       btn.textContent = 'Download Again';
     } else {
-      statusEl.textContent = `${formatBytes(msg.fileSize)} • Link expired (48h limit)`;
+      statusEl.textContent = `${formatBytes(msg.fileSize)} • Link expired (72h limit)`;
       btn.disabled = false;
       btn.textContent = 'Retry';
     }
   };
 
-  // If CORS blocks in-app blob fetch, silently fall back to direct download URL
+  // If CORS blocks in-app blob fetch, silently fall back to direct download link
   xhr.onerror = () => {
     const a = document.createElement('a');
     a.href = msg.fileUrl || msg.pageUrl;
