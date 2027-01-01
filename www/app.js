@@ -273,9 +273,13 @@ function appendMessage(msg) {
     div.appendChild(s);
   }
 
-  const textNode = document.createElement('span');
-  textNode.textContent = msg.text;
-  div.appendChild(textNode);
+  if (msg.type === 'file' && typeof renderFileMessageBubble === 'function') {
+    renderFileMessageBubble(div, msg);
+  } else {
+    const textNode = document.createElement('span');
+    textNode.textContent = msg.text;
+    div.appendChild(textNode);
+  }
 
   const time = document.createElement('span');
   time.className = 'msg-time';
