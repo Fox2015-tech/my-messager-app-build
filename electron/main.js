@@ -1,7 +1,15 @@
-const { app, BrowserWindow, session, systemPreferences, shell } = require('electron');
+const { app, BrowserWindow, session, systemPreferences, shell, ipcMain } = require('electron');
+const { autoUpdater } = require('electron-updater');
 const path = require('path');
 
 let mainWindow = null;
+let autoInstallWhenReady = false;
+
+function sendUpdateStatus(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('updater:status', payload);
+  }
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -14,11 +22,11 @@ function createWindow() {
     icon: path.join(__dirname, '..', 'www', 'assets', 'icon.jpg'),
     webPreferences: {
       nodeIntegration: false,
-      contextIsolation: true
+      contextIsolation: true,
+      preload: path.join(__dirname, 'preload.js')
     }
   });
 
-  // Load your app's www/index.html
   mainWindow.loadFile(path.join(__dirname, '..', 'www', 'index.html'));
 
   mainWindow.on('closed', () => {
@@ -56,6 +64,89 @@ async function requestMacMediaPermissions() {
   }
 }
 
+// Configure electron-updater (download only when user clicks the Update button)
+function setupAutoUpdater() {
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on('checking-for-update', () => {
+    sendUpdateStatus({ state: 'checking' });
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    sendUpdateStatus({
+      state: 'available',
+      version: info.version
+    });
+  });
+
+  autoUpdater.on('update-not-available', () => {
+    sendUpdateStatus({ state: 'up-to-date' });
+  });
+
+  autoUpdater.on('download-progress', (progress) => {
+    sendUpdateStatus({
+      state: 'downloading',
+      percent: Math.round(progress.percent || 0)
+    });
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    sendUpdateStatus({
+      state: 'downloaded',
+      version: info.version
+    });
+
+    // If the user already pressed "Update & Restart", close -> install -> relaunch right away
+    if (autoInstallWhenReady) {
+      autoInstallWhenReady = false;
+      setImmediate(() => {
+        autoUpdater.quitAndInstall(true, true);
+      });
+    }
+  });
+
+  autoUpdater.on('error', (err) => {
+    autoInstallWhenReady = false;
+    sendUpdateStatus({
+      state: 'error',
+      message: err?.message || 'Update check failed'
+    });
+  });
+
+  // IPC handlers called from the UI
+  ipcMain.handle('updater:get-version', () => app.getVersion());
+
+  ipcMain.handle('updater:check', async () => {
+    if (!app.isPackaged) {
+      sendUpdateStatus({ state: 'up-to-date' });
+      return { ok: false, reason: 'dev' };
+    }
+    try {
+      await autoUpdater.checkForUpdates();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, reason: err?.message };
+    }
+  });
+
+  ipcMain.handle('updater:download-and-install', async () => {
+    autoInstallWhenReady = true;
+    try {
+      await autoUpdater.downloadUpdate();
+      return { ok: true };
+    } catch (err) {
+      autoInstallWhenReady = false;
+      sendUpdateStatus({ state: 'error', message: err?.message || 'Download failed' });
+      return { ok: false, reason: err?.message };
+    }
+  });
+
+  ipcMain.handle('updater:quit-and-install', () => {
+    autoUpdater.quitAndInstall(true, true);
+  });
+}
+
 app.whenReady().then(async () => {
   // 1. Allow Camera, Microphone, and Notifications inside Electron (Windows & macOS)
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
@@ -85,7 +176,6 @@ app.whenReady().then(async () => {
       upsertHeader(responseHeaders, 'Access-Control-Allow-Headers', '*');
       upsertHeader(responseHeaders, 'Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
 
-      // Ensure CORS preflight OPTIONS requests succeed cleanly
       if (details.method === 'OPTIONS') {
         callback({ responseHeaders, statusLine: 'HTTP/1.1 200 OK' });
         return;
@@ -115,7 +205,15 @@ app.whenReady().then(async () => {
     });
   });
 
+  setupAutoUpdater();
   createWindow();
+
+  // Check for a new release shortly after the window opens
+  if (app.isPackaged) {
+    setTimeout(() => {
+      autoUpdater.checkForUpdates().catch(() => {});
+    }, 3500);
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
