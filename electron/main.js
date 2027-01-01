@@ -1,115 +1,96 @@
-const { app, BrowserWindow, session, ipcMain, screen } = require('electron');
+const { app, BrowserWindow, session, systemPreferences, shell } = require('electron');
 const path = require('path');
 
-let mainWin = null;
-let toastWin = null;
-let toastTimer = null;
+let mainWindow = null;
 
-function createMainWindow() {
-  mainWin = new BrowserWindow({
-    width: 460,
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1100,
     height: 760,
-    minWidth: 360,
-    minHeight: 560,
-    icon: path.join(__dirname, '../www/assets/icon.jpg'),
-    autoHideMenuBar: true,
-    backgroundColor: '#0b0f19',
+    minWidth: 420,
+    minHeight: 600,
+    title: 'Duet Messenger',
+    backgroundColor: '#060913',
+    icon: path.join(__dirname, '..', 'www', 'assets', 'icon.jpg'),
     webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
       contextIsolation: true
     }
   });
 
-  // Auto-allow camera, mic, and notifications for WebRTC calls
+  // Load your app's www/index.html
+  mainWindow.loadFile(path.join(__dirname, '..', 'www', 'index.html'));
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+// 1. Request Microphone & Camera permissions explicitly on macOS
+async function requestMacMediaPermissions() {
+  if (process.platform !== 'darwin') return;
+
+  try {
+    const micStatus = systemPreferences.getMediaAccessStatus('microphone');
+    if (micStatus !== 'granted') {
+      await systemPreferences.askForMediaAccess('microphone');
+    }
+
+    const camStatus = systemPreferences.getMediaAccessStatus('camera');
+    if (camStatus !== 'granted') {
+      await systemPreferences.askForMediaAccess('camera');
+    }
+  } catch (err) {
+    console.warn('Could not request macOS media permissions:', err);
+  }
+}
+
+app.whenReady().then(async () => {
+  // 2. Allow Camera, Microphone, and Notifications inside Electron (Windows & macOS)
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
-    if (permission === 'media' || permission === 'notifications') {
-      return callback(true);
-    }
-    callback(false);
+    const allowed = ['media', 'notifications'];
+    callback(allowed.includes(permission));
   });
 
-  mainWin.loadFile(path.join(__dirname, '../www/index.html'));
+  // Also approve permission checks for media/notifications
+  if (session.defaultSession.setPermissionCheckHandler) {
+    session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
+      const allowed = ['media', 'notifications'];
+      return allowed.includes(permission);
+    });
+  }
 
-  mainWin.on('closed', () => {
-    mainWin = null;
-  });
-}
+  // Ask macOS up front so the system popup appears cleanly
+  await requestMacMediaPermissions();
 
-function showDesktopXboxToast(sender, message) {
-  const display = screen.getPrimaryDisplay();
-  const { width: screenW, height: screenH } = display.workArea;
-  const toastW = 360;
-  const toastH = 88;
-  const x = Math.round((screenW - toastW) / 2);
-  const y = screenH - toastH - 28; // Bottom-center like Xbox on PC
-
-  if (!toastWin || toastWin.isDestroyed()) {
-    toastWin = new BrowserWindow({
-      width: toastW,
-      height: toastH,
-      x,
-      y,
-      frame: false,
-      transparent: true,
-      alwaysOnTop: true,
-      skipTaskbar: true,
-      resizable: false,
-      focusable: false,
-      show: false,
-      webPreferences: {
-        preload: path.join(__dirname, 'preload.js'),
-        nodeIntegration: false,
-        contextIsolation: true
+  // 3. Handle external links / fallback file downloads in the default browser
+  app.on('web-contents-created', (_event, contents) => {
+    contents.setWindowOpenHandler(({ url }) => {
+      if (url.startsWith('http://') || url.startsWith('https://')) {
+        shell.openExternal(url);
       }
+      return { action: 'deny' };
     });
+  });
 
-    toastWin.setAlwaysOnTop(true, 'screen-saver');
-    toastWin.loadFile(path.join(__dirname, 'toast.html'));
-
-    toastWin.once('ready-to-show', () => {
-      toastWin.webContents.send('render-toast', { sender, message });
-      toastWin.showInactive();
+  // 4. Log in-app file downloads finishing
+  session.defaultSession.on('will-download', (_event, item) => {
+    item.once('done', (_e, state) => {
+      console.log(`Download ${item.getFilename()} finished: ${state}`);
     });
-  } else {
-    toastWin.setBounds({ x, y, width: toastW, height: toastH });
-    toastWin.webContents.send('render-toast', { sender, message });
-    toastWin.showInactive();
-  }
+  });
 
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    if (toastWin && !toastWin.isDestroyed()) {
-      toastWin.hide();
-    }
-  }, 4300);
-}
-
-ipcMain.on('show-xbox-toast', (_event, payload) => {
-  const sender = payload?.sender || 'Friend';
-  const message = payload?.message || '';
-  showDesktopXboxToast(sender, message);
-});
-
-ipcMain.on('focus-main-window', () => {
-  if (toastWin && !toastWin.isDestroyed()) toastWin.hide();
-  if (!mainWin || mainWin.isDestroyed()) {
-    createMainWindow();
-    return;
-  }
-  if (mainWin.isMinimized()) mainWin.restore();
-  mainWin.show();
-  mainWin.focus();
-});
-
-app.whenReady().then(() => {
-  createMainWindow();
+  createWindow();
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
   });
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
 });
