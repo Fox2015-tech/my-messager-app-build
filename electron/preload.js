@@ -1,8 +1,13 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-contextBridge.exposeInMainWorld('desktopNotify', {
-  isDesktop: true,
-  show: (sender, message) => ipcRenderer.send('show-xbox-toast', { sender, message }),
-  focusMain: () => ipcRenderer.send('focus-main-window'),
-  onRenderToast: (callback) => ipcRenderer.on('render-toast', (_event, data) => callback(data))
+contextBridge.exposeInMainWorld('duetUpdater', {
+  checkForUpdates: () => ipcRenderer.invoke('updater:check'),
+  downloadAndInstall: () => ipcRenderer.invoke('updater:download-and-install'),
+  quitAndInstall: () => ipcRenderer.invoke('updater:quit-and-install'),
+  getVersion: () => ipcRenderer.invoke('updater:get-version'),
+  onStatus: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('updater:status', handler);
+    return () => ipcRenderer.removeListener('updater:status', handler);
+  }
 });
