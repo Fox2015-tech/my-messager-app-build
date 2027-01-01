@@ -59,7 +59,7 @@ function uploadFileAndSend(file, options = {}) {
   }
 
   const isVoice = Boolean(options.isVoice);
-  const useLitterbox = file.size > TMPFILES_MAX_BYTES;
+  const useLitterbox = true; // Litterbox returns direct media URLs instead of HTML pages
   const label = isVoice ? '🎤 Voice note' : `📎 ${file.name || 'File'}`;
 
   const div = document.createElement('div');
