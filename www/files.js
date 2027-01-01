@@ -184,27 +184,25 @@ function downloadFileWithProgress(msg, btn, statusEl, bar, previewWrap) {
     }
   };
 
-  xhr.onload = async () => {
+  xhr.onload = () => {
     if (xhr.status >= 200 && xhr.status < 300 && xhr.response) {
       const rawBlob = xhr.response;
       const serverType = (rawBlob.type || xhr.getResponseHeader('content-type') || '').toLowerCase();
 
-      // Catch when a file host returns an HTML error/redirect page instead of the real file
+      // Catch when a file host returns an HTML error/redirect page instead of real media
       if (serverType.includes('text/html') || rawBlob.size === 0) {
         bar.hide();
-        statusEl.textContent = `${formatBytes(msg.fileSize)} • Host returned a webpage instead of media (opening link...)`;
+        statusEl.textContent = `${formatBytes(msg.fileSize)} • Host returned a webpage instead of media`;
         btn.disabled = false;
         btn.textContent = 'Open Direct Link';
         btn.onclick = () => window.open(msg.fileUrl || msg.pageUrl, '_blank', 'noopener');
         return;
       }
 
-      // Force the original MIME type so video/audio players recognize the file
       const mime = msg.fileType || rawBlob.type || 'application/octet-stream';
       const typedBlob = new Blob([rawBlob], { type: mime });
       const blobUrl = URL.createObjectURL(typedBlob);
 
-      // Clear any broken initial player and attach the fresh local blob player
       if (previewWrap) {
         previewWrap.innerHTML = '';
 
@@ -314,89 +312,9 @@ function renderFileMessageBubble(div, msg) {
   div.appendChild(btn);
 }
 
-      if (msg.type !== 'voice') {
-        const a = document.createElement('a');
-        a.href = blobUrl;
-        a.download = msg.fileName || 'download';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-      }
-
-      bar.set(100);
-      statusEl.textContent = `${formatBytes(msg.fileSize)} • ${msg.type === 'voice' ? 'Ready to play!' : 'Downloaded!'}`;
-      btn.disabled = false;
-      btn.textContent = msg.type === 'voice' ? 'Reload Audio' : 'Download Again';
-    } else {
-      statusEl.textContent = `${formatBytes(msg.fileSize)} • Link expired`;
-      btn.disabled = false;
-      btn.textContent = 'Retry';
-    }
-  };
-
-  xhr.onerror = () => {
-    const a = document.createElement('a');
-    a.href = msg.fileUrl || msg.pageUrl;
-    a.target = '_blank';
-    a.rel = 'noopener';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    bar.hide();
-    statusEl.textContent = `${formatBytes(msg.fileSize)} • Opened direct download`;
-    btn.disabled = false;
-    btn.textContent = 'Download';
-  };
-
-  xhr.send();
-}
-
-// Render file or voice-note bubble (called by app.js)
-function renderFileMessageBubble(div, msg) {
-  const isVoice = msg.type === 'voice';
-
-  const title = document.createElement('div');
-  title.style.fontWeight = '700';
-  title.style.wordBreak = 'break-all';
-  title.textContent = isVoice ? '🎤 Voice Note' : `📎 ${msg.fileName || 'File'}`;
-  div.appendChild(title);
-
-  const status = document.createElement('div');
-  status.className = 'tiny';
-  status.style.opacity = '0.85';
-  status.style.marginTop = '4px';
-  status.textContent = `${formatBytes(msg.fileSize)} • ${isVoice ? 'Tap to play or load' : 'Ready to download'}`;
-  div.appendChild(status);
-
-  const previewWrap = document.createElement('div');
-  previewWrap.style.marginTop = '8px';
-  div.appendChild(previewWrap);
-
-  // Voice notes get an inline player right away
-  if (isVoice && msg.fileUrl) {
-    const audio = document.createElement('audio');
-    audio.src = msg.fileUrl;
-    audio.controls = true;
-    audio.preload = 'metadata';
-    audio.style.width = '100%';
-    audio.style.maxWidth = '260px';
-    previewWrap.appendChild(audio);
-  }
-
-  const bar = createProgressBar();
-  bar.hide();
-  div.appendChild(bar.el);
-
-  const btn = document.createElement('button');
-  btn.className = 'chip-btn';
-  btn.style.marginTop = '8px';
-  btn.style.width = '100%';
-  btn.textContent = isVoice ? 'Download Voice Note' : 'Download';
-  btn.addEventListener('click', () => {
-    downloadFileWithProgress(msg, btn, status, bar, previewWrap);
-  });
-  div.appendChild(btn);
-}
+// Make globally visible for app.js
+window.uploadFileAndSend = uploadFileAndSend;
+window.renderFileMessageBubble = renderFileMessageBubble;
 
 // Wire up paperclip file picker
 window.addEventListener('DOMContentLoaded', () => {
